@@ -375,13 +375,7 @@ export async function migrateTenantSchema() {
       description TEXT,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );`);
-  // Departments start from the names already used on subjects and staff records.
-  await q(`INSERT INTO departments (id, name)
-           SELECT 'dept_' || md5(n), n FROM (
-             SELECT DISTINCT department AS n FROM subjects WHERE department IS NOT NULL AND department <> ''
-             UNION SELECT DISTINCT department FROM teachers WHERE department IS NOT NULL AND department <> ''
-           ) x
-           ON CONFLICT (name) DO NOTHING;`);
+  await syncDepartments();
   // Responsibilities held by staff (Deputy – Discipline, Director of Studies, Games master…).
   await q(`
     CREATE TABLE IF NOT EXISTS staff_positions (
@@ -867,3 +861,16 @@ export const DEFAULT_SETTINGS: Record<string, unknown> = {
   ],
   working_days: [1, 2, 3, 4, 5],
 };
+
+/**
+ * Makes sure every department name used on subjects or staff records exists as a department.
+ * Runs after seeding and whenever subjects or staff are saved.
+ */
+export async function syncDepartments(db: { query: (sql: string, params?: any[]) => Promise<any> } = database) {
+  await db.query(`INSERT INTO departments (id, name)
+           SELECT 'dept_' || md5(n), n FROM (
+             SELECT DISTINCT department AS n FROM subjects WHERE department IS NOT NULL AND department <> ''
+             UNION SELECT DISTINCT department FROM teachers WHERE department IS NOT NULL AND department <> ''
+           ) x
+           ON CONFLICT (name) DO NOTHING;`);
+}

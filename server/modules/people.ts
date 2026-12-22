@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { database, Queryable } from '../database.js';
 import { assertStudentAccess, createUserAccount, linkedStudentIds, syncDirectory } from '../auth.js';
+import { syncDepartments } from '../schema.js';
 import { InviteResult, publicBaseUrl, sendInvitation, sendPasswordReset } from '../invitations.js';
 import { Delivery, emailHtml, normalizePhone, notify } from '../notify.js';
 import {
@@ -801,6 +802,7 @@ peopleRouter.post(
       await audit(req.user, 'STAFF_CREATED', 'staff', staff.id, { staff_id: staff.staff_id }, tx);
       return createStaffLogin(tx, req, staff, values.role);
     });
+    await syncDepartments();
     res.status(201);
     return { staff_id: staff.id, invitation: await sendInvitation(req, req.user, userId) };
   })
@@ -827,6 +829,7 @@ peopleRouter.post(
       await audit(req.user, 'STAFF_CREATED', 'staff', record.id, { staff_id: record.staff_id }, tx);
       return { staff: rows[0], userId: loginRole ? await createStaffLogin(tx, req, rows[0], loginRole) : null };
     });
+    await syncDepartments();
     res.status(201);
     return { staff, invitation: userId ? await sendInvitation(req, req.user, userId) : null };
   })
@@ -868,6 +871,7 @@ peopleRouter.patch(
         await database.query(`UPDATE users SET status = 'suspended' WHERE id = $1;`, [rows[0].user_id]);
       }
     }
+    await syncDepartments();
     await audit(req.user, 'STAFF_UPDATED', 'staff', String(req.params.id), { fields: Object.keys(values) });
     return { staff: rows[0] };
   })

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { database, Queryable } from '../database.js';
 import { assertStudentAccess, linkedStudentIds } from '../auth.js';
+import { syncDepartments } from '../schema.js';
 import {
   AuthedRequest,
   ROLES,
@@ -393,6 +394,7 @@ academicsRouter.post(
     const record = { ...values, id: newId('sub'), code: values.code.toUpperCase() };
     const insert = insertSql('subjects', record);
     const { rows } = await database.query(insert.sql, insert.params);
+    await syncDepartments();
     res.status(201);
     return { subject: rows[0] };
   })
@@ -410,6 +412,7 @@ academicsRouter.patch(
       req.params.id,
     ]);
     if (!rows[0]) throw notFound('Subject');
+    await syncDepartments();
     return { subject: rows[0] };
   })
 );

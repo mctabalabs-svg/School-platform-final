@@ -1,7 +1,7 @@
 import bcrypt from 'bcryptjs';
 import { randomUUID } from 'node:crypto';
 import { database, isPreviewDemo, withDatabaseSchema } from './database.js';
-import { migratePlatformSchema, migrateTenantSchema } from './schema.js';
+import { migratePlatformSchema, migrateTenantSchema, syncDepartments } from './schema.js';
 import { saveSettings } from './lib.js';
 
 export const pglite = database;
@@ -39,6 +39,7 @@ export async function initDatabase(): Promise<void> {
       await migrateTenantSchema();
       if (school.id === DEMO_SCHOOL_ID && demoEnabled()) {
         await seedDemoSchool();
+        await syncDepartments();
         await ensureDemoExtras();
       }
       // Parents' logins take their phone number from the guardian record when missing.

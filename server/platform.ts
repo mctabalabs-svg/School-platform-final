@@ -5,7 +5,7 @@ import { database, isPreviewDemo, withDatabaseSchema } from './database.js';
 import { demoEnabled } from './db.js';
 import { publicBaseUrl } from './invitations.js';
 import { emailHtml, notify } from './notify.js';
-import { migrateTenantSchema } from './schema.js';
+import { migrateTenantSchema, syncDepartments } from './schema.js';
 import { assertPassword, createUserAccount, signToken } from './auth.js';
 import {
   HttpError,
@@ -237,6 +237,7 @@ export async function provisionSchool(input: ProvisionInput) {
         country: input.country,
         curriculum: input.curriculum,
       });
+      await syncDepartments();
       await createUserAccount(database, {
         id: adminId,
         schoolId,
