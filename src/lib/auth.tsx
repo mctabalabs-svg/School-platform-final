@@ -12,6 +12,7 @@ export type Role =
   | 'librarian'
   | 'nurse'
   | 'staff'
+  | 'board'
   | 'parent'
   | 'student';
 
@@ -36,6 +37,8 @@ export interface SchoolInfo {
   plan: string;
   trial_ends_at: string | null;
   onboarding_completed: boolean;
+  verification_status?: 'pending' | 'verified' | 'rejected';
+  verification_notes?: string | null;
 }
 
 export interface SchoolSettingsLite {
@@ -133,6 +136,8 @@ export const ROLE_GROUPS = {
   library: ['admin', 'super_admin', 'principal', 'deputy_principal', 'librarian'] as Role[],
   welfare: ['admin', 'super_admin', 'principal', 'deputy_principal', 'teacher', 'nurse'] as Role[],
   owners: ['admin', 'super_admin', 'principal'] as Role[],
+  /** Board of Management: view-only access to the whole school. */
+  board: ['board'] as Role[],
 };
 
 export const can = (user: SessionUser | null, group: keyof typeof ROLE_GROUPS) =>
@@ -149,6 +154,10 @@ export const ROLE_LABELS: Record<Role, string> = {
   librarian: 'Librarian',
   nurse: 'School nurse',
   staff: 'Staff',
+  board: 'Board member',
   parent: 'Parent',
   student: 'Student',
 };
+
+/** Board of Management members see everything but change nothing. */
+export const useReadOnly = () => useAuth().user?.role === 'board';

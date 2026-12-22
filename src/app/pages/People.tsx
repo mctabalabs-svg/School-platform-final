@@ -21,7 +21,7 @@ import {
   Modal,
   Notice,
   PageHeader,
-  SearchInput,
+  SearchInput,
   Select,
   Table,
   Tabs,
@@ -418,6 +418,7 @@ const ROLE_HINTS: Record<string, string> = {
   librarian: 'The library catalogue and loans',
   nurse: 'Clinic visits and learners’ health notes',
   staff: 'Announcements, calendar and timetable',
+  board: 'View-only: dashboards, school profile, learners, staff, academics and finance',
 };
 
 /** Invite one or more colleagues at once; each gets a personal link for their role. */
@@ -602,7 +603,7 @@ export function Staff() {
   );
 }
 
-const LOGIN_ROLES = ['teacher', 'accountant', 'principal', 'deputy_principal', 'admin', 'librarian', 'nurse', 'staff'] as const;
+const LOGIN_ROLES = ['teacher', 'accountant', 'principal', 'deputy_principal', 'admin', 'board', 'librarian', 'nurse', 'staff'] as const;
 
 function StaffFormModal({ staff, onClose, onSaved }: { staff?: any; onClose: () => void; onSaved: (id: string) => void }) {
   const editing = Boolean(staff);

@@ -1,6 +1,6 @@
 import express, { NextFunction, Request, Response } from 'express';
 import { initDatabase } from './db.js';
-import { isExternalDatabaseEnabled, isPreviewDemo, requestDatabaseContext, tenantScope } from './database.js';
+import { database, isExternalDatabaseEnabled, isPreviewDemo, requestDatabaseContext, tenantScope } from './database.js';
 import { authRouter, authenticate, publicAuthRouter, requirePlatformAdmin } from './auth.js';
 import { platformRouter, publicRouter } from './platform.js';
 import { invitationPublicRouter } from './invitations.js';
@@ -9,6 +9,10 @@ import { academicsRouter } from './modules/academics.js';
 import { financeRouter, mpesaCallback } from './modules/finance.js';
 import { operationsRouter } from './modules/operations.js';
 import { errorMiddleware } from './lib.js';
+import { schoolRouter } from './modules/school.js';
+
+/** The only writes a board member may make: their own profile and password. */
+const BOARD_ALLOWED_WRITES = new Set(['/auth/me', '/auth/change-password']);
 
 /**
  * Builds the API application (database ready, all routes mounted).
@@ -59,15 +63,38 @@ export async function createApp() {
   app.use('/api', authenticate);
   app.use('/api/platform', requirePlatformAdmin, platformRouter);
   app.use('/api', tenantScope);
+  // Use the person's *current* role and status, not the ones in their session token, so role
+  // changes, handovers and suspensions take effect immediately.
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const user = (req as any).user;
+    if (!user || user.role === 'platform_admin') return next();
+    database
+      .query<{ role: string; status: string }>('SELECT role, status FROM users WHERE id = $1;', [user.id])
+      .then(({ rows }) => {
+        if (!rows[0] || rows[0].status !== 'active') {
+          return res.status(401).json({ error: 'Your account is no longer active. Please sign in again or contact your school.' });
+        }
+        user.role = rows[0].role;
+        next();
+      })
+      .catch(next);
+  });
   app.use('/api/auth', authRouter);
 
   // Everything below belongs to a school workspace.
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
-    if ((req as any).user?.role === 'platform_admin') {
+    const role = (req as any).user?.role;
+    if (role === 'platform_admin') {
       return res.status(403).json({ error: 'Platform accounts do not have a school workspace.' });
+    }
+    // Board of Management members have view-only access to the whole school. They may still
+    // manage their own account (profile and password).
+    if (role === 'board' && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !BOARD_ALLOWED_WRITES.has(req.path)) {
+      return res.status(403).json({ error: 'Board members have view-only access. Ask a school administrator to make this change.' });
     }
     next();
   });
+  app.use('/api', schoolRouter);
   app.use('/api', peopleRouter);
   app.use('/api', academicsRouter);
   app.use('/api', financeRouter);

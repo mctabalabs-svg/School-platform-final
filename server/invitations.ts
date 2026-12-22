@@ -25,6 +25,7 @@ export const ROLE_NAMES: Record<string, string> = {
   librarian: 'Librarian',
   nurse: 'School nurse',
   staff: 'Staff member',
+  board: 'Board of Management member',
   parent: 'Parent',
   student: 'Student',
 };

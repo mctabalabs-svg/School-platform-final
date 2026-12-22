@@ -22,8 +22,14 @@ export default function Attendance() {
   return (
     <div>
       <PageHeader title="Attendance" description="Daily class registers and school-wide attendance." />
-      {leadership && <Tabs tabs={[{ id: 'register', label: 'Take a register' }, { id: 'overview', label: 'School overview' }]} value={tab} onChange={setTab} />}
-      {tab === 'register' ? <Register /> : <Overview />}
+      {user?.role === 'board' ? (
+        <Overview />
+      ) : (
+        <>
+          {leadership && <Tabs tabs={[{ id: 'register', label: 'Take a register' }, { id: 'overview', label: 'School overview' }]} value={tab} onChange={setTab} />}
+          {tab === 'register' ? <Register /> : <Overview />}
+        </>
+      )}
     </div>
   );
 }

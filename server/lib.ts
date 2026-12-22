@@ -28,20 +28,22 @@ export type Role =
   | 'librarian'
   | 'nurse'
   | 'staff'
+  | 'board'
   | 'parent'
   | 'student';
 
 export type AuthedRequest = Request & { user: SessionUser };
 
-/* Role groups used by route guards. */
+/* Role groups used by route guards. Board members appear in read groups; every write by a
+   board member is refused centrally (see boardReadOnly), so their access is view-only. */
 export const ROLES = {
-  leadership: ['admin', 'super_admin', 'principal', 'deputy_principal'] as Role[],
-  staff: ['admin', 'super_admin', 'principal', 'deputy_principal', 'teacher', 'accountant', 'librarian', 'nurse', 'staff'] as Role[],
-  academic: ['admin', 'super_admin', 'principal', 'deputy_principal', 'teacher'] as Role[],
-  finance: ['admin', 'super_admin', 'principal', 'accountant'] as Role[],
+  leadership: ['admin', 'super_admin', 'principal', 'deputy_principal', 'board'] as Role[],
+  staff: ['admin', 'super_admin', 'principal', 'deputy_principal', 'teacher', 'accountant', 'librarian', 'nurse', 'staff', 'board'] as Role[],
+  academic: ['admin', 'super_admin', 'principal', 'deputy_principal', 'teacher', 'board'] as Role[],
+  finance: ['admin', 'super_admin', 'principal', 'accountant', 'board'] as Role[],
   library: ['admin', 'super_admin', 'principal', 'deputy_principal', 'librarian'] as Role[],
   welfare: ['admin', 'super_admin', 'principal', 'deputy_principal', 'teacher', 'nurse'] as Role[],
-  everyone: ['admin', 'super_admin', 'principal', 'deputy_principal', 'teacher', 'accountant', 'librarian', 'nurse', 'staff', 'parent', 'student'] as Role[],
+  everyone: ['admin', 'super_admin', 'principal', 'deputy_principal', 'teacher', 'accountant', 'librarian', 'nurse', 'staff', 'board', 'parent', 'student'] as Role[],
 };
 
 /* ------------------------------------------------------------------ */

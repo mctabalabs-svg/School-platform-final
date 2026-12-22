@@ -41,6 +41,22 @@ export async function migratePlatformSchema() {
     'onboarding_completed BOOLEAN NOT NULL DEFAULT FALSE',
     'registrant_role VARCHAR(64)',
     'heard_about VARCHAR(64)',
+    // Official school identity, used to verify the school. It belongs to the school, not to
+    // whichever administrator happens to manage the account.
+    'registration_number VARCHAR(64)',
+    'registration_pending BOOLEAN NOT NULL DEFAULT FALSE',
+    'knec_code VARCHAR(32)',
+    'ownership VARCHAR(32)',
+    'official_email VARCHAR(255)',
+    'official_phone VARCHAR(64)',
+    'physical_address TEXT',
+    'sub_county VARCHAR(128)',
+    'website VARCHAR(255)',
+    'head_teacher_name VARCHAR(255)',
+    "verification_status VARCHAR(16) NOT NULL DEFAULT 'verified'",
+    'verification_notes TEXT',
+    'verified_at TIMESTAMP',
+    'verified_by VARCHAR(255)',
     'updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
   ]) {
     await q(`ALTER TABLE public.schools ADD COLUMN IF NOT EXISTS ${column};`);
@@ -49,6 +65,9 @@ export async function migratePlatformSchema() {
   await q(`ALTER TABLE public.schools ADD CONSTRAINT schools_status_check
            CHECK (status IN ('setup_pending', 'active', 'suspended'));`);
   await q(`CREATE UNIQUE INDEX IF NOT EXISTS schools_slug_unique ON public.schools (slug);`);
+  await q(`ALTER TABLE public.schools DROP CONSTRAINT IF EXISTS schools_verification_check;`);
+  await q(`ALTER TABLE public.schools ADD CONSTRAINT schools_verification_check
+           CHECK (verification_status IN ('pending', 'verified', 'rejected'));`);
 
   // Legacy table kept so earlier provisioned admins can still be migrated into the directory.
   await q(`
@@ -200,7 +219,7 @@ export async function migrateTenantSchema() {
   await q(`ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;`);
   await q(`ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN (
     'admin','super_admin','principal','deputy_principal','teacher','accountant',
-    'librarian','nurse','staff','parent','student'));`);
+    'librarian','nurse','staff','board','parent','student'));`);
   await q(`ALTER TABLE users DROP CONSTRAINT IF EXISTS users_status_check;`);
   await q(`ALTER TABLE users ADD CONSTRAINT users_status_check
            CHECK (status IN ('active', 'suspended', 'pending', 'inactive'));`);

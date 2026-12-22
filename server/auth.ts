@@ -401,7 +401,7 @@ authRouter.get(
     if (!row || row.status !== 'active') throw new HttpError(401, 'Your account is no longer active.');
 
     const schoolRes = await database.query<any>(
-      `SELECT id, name, slug, plan, trial_ends_at, onboarding_completed, logo_url, status
+      `SELECT id, name, slug, plan, trial_ends_at, onboarding_completed, logo_url, status, verification_status, verification_notes
        FROM public.schools WHERE id = $1;`,
       [user.school_id]
     );

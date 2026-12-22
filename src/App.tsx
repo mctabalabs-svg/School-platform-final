@@ -33,10 +33,12 @@ const Library = lazy(() => import('./app/pages/Operations').then((m) => ({ defau
 const Transport = lazy(() => import('./app/pages/Operations').then((m) => ({ default: m.Transport })));
 const Welfare = lazy(() => import('./app/pages/Operations').then((m) => ({ default: m.Welfare })));
 const Settings = lazy(() => import('./app/pages/Settings'));
+const SchoolProfile = lazy(() => import('./app/pages/SchoolProfile'));
 const Account = lazy(() => import('./app/pages/Settings').then((m) => ({ default: m.Account })));
 const PlatformConsole = lazy(() => import('./platform/PlatformConsole'));
 
 const portal: Role[] = ['parent', 'student'];
+const board: Role[] = ['board'];
 
 function RequireAuth({ children, roles, platform = false }: { children: ReactNode; roles?: Role[]; platform?: boolean }) {
   const { user, loading } = useAuth();
@@ -84,19 +86,20 @@ export default function App() {
       />
 
       <Route path="/app" element={<Workspace><Dashboard /></Workspace>} />
-      <Route path="/app/students" element={<Workspace roles={[...g.staff, 'parent']}><Students /></Workspace>} />
+      <Route path="/app/school" element={<Workspace roles={[...g.leadership, 'accountant', ...board]}><SchoolProfile /></Workspace>} />
+      <Route path="/app/students" element={<Workspace roles={[...g.staff, ...board, 'parent']}><Students /></Workspace>} />
       <Route path="/app/students/:id" element={<Workspace><StudentProfile /></Workspace>} />
       <Route path="/app/admissions" element={<Workspace roles={g.leadership}><Admissions /></Workspace>} />
       <Route path="/app/guardians" element={<Workspace roles={g.staff}><Guardians /></Workspace>} />
-      <Route path="/app/staff" element={<Workspace roles={g.staff}><Staff /></Workspace>} />
-      <Route path="/app/staff/:id" element={<Workspace roles={g.staff}><StaffProfile /></Workspace>} />
-      <Route path="/app/classes" element={<Workspace roles={g.academic}><Classes /></Workspace>} />
-      <Route path="/app/classes/:id" element={<Workspace roles={g.staff}><ClassDetail /></Workspace>} />
+      <Route path="/app/staff" element={<Workspace roles={[...g.staff, ...board]}><Staff /></Workspace>} />
+      <Route path="/app/staff/:id" element={<Workspace roles={[...g.staff, ...board]}><StaffProfile /></Workspace>} />
+      <Route path="/app/classes" element={<Workspace roles={[...g.academic, ...board]}><Classes /></Workspace>} />
+      <Route path="/app/classes/:id" element={<Workspace roles={[...g.staff, ...board]}><ClassDetail /></Workspace>} />
       <Route path="/app/timetable" element={<Workspace><Timetable /></Workspace>} />
-      <Route path="/app/attendance" element={<Workspace roles={g.academic}><Attendance /></Workspace>} />
+      <Route path="/app/attendance" element={<Workspace roles={[...g.academic, ...board]}><Attendance /></Workspace>} />
       <Route path="/app/gradebook" element={<Workspace roles={g.academic}><Gradebook /></Workspace>} />
-      <Route path="/app/reports" element={<Workspace roles={[...g.academic, ...portal]}><Reports /></Workspace>} />
-      <Route path="/app/finance" element={<Workspace roles={g.finance}><Finance /></Workspace>} />
+      <Route path="/app/reports" element={<Workspace roles={[...g.academic, ...board, ...portal]}><Reports /></Workspace>} />
+      <Route path="/app/finance" element={<Workspace roles={[...g.finance, ...board]}><Finance /></Workspace>} />
       <Route path="/app/receipts/:id" element={<Workspace><Receipt /></Workspace>} />
       <Route path="/app/statements/:id" element={<Workspace><Statement /></Workspace>} />
       <Route path="/app/fees" element={<Workspace roles={portal}><Fees /></Workspace>} />

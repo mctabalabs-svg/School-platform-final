@@ -73,12 +73,23 @@ const DEFAULT_PERIODS: Array<[string, string, string, boolean]> = [
 ];
 
 /** Fills a brand-new school schema with sensible defaults so it is usable immediately. */
-async function seedNewSchool(details: { name: string; phone?: string | null; email: string; country?: string | null; curriculum?: string | null }) {
+async function seedNewSchool(details: {
+  name: string;
+  phone?: string | null;
+  email: string;
+  address?: string | null;
+  website?: string | null;
+  country?: string | null;
+  curriculum?: string | null;
+}) {
   const year = new Date().getFullYear();
+  // The school's own contacts go on report cards and receipts — not the administrator's.
   await saveSettings({
     school_name: details.name,
     phone: details.phone || '',
     email: details.email,
+    address: details.address || '',
+    website: details.website || '',
     country: details.country || 'Kenya',
     curriculum: details.curriculum || 'CBC',
   });
@@ -132,6 +143,19 @@ export interface ProvisionInput {
   registrantRole?: string | null;
   heardAbout?: string | null;
   source: 'self_service' | 'platform_admin';
+  /** Official school details used for verification. */
+  official?: {
+    registration_number?: string | null;
+    registration_pending?: boolean;
+    knec_code?: string | null;
+    ownership?: string | null;
+    official_email?: string | null;
+    official_phone?: string | null;
+    physical_address?: string | null;
+    sub_county?: string | null;
+    website?: string | null;
+    head_teacher_name?: string | null;
+  };
 }
 
 export async function provisionSchool(input: ProvisionInput) {
@@ -177,9 +201,42 @@ export async function provisionSchool(input: ProvisionInput) {
         input.heardAbout || null,
       ]
     );
+    // Official identity. Self-registered schools wait for verification; schools provisioned by
+    // the platform team are verified by them at creation.
+    const o = input.official || {};
+    await tx.query(
+      `UPDATE public.schools SET registration_number = $1, registration_pending = $2, knec_code = $3, ownership = $4,
+         official_email = $5, official_phone = $6, physical_address = $7, sub_county = $8, website = $9,
+         head_teacher_name = $10, verification_status = $11, verified_at = $12, verified_by = $13
+       WHERE id = $14;`,
+      [
+        o.registration_number || null,
+        Boolean(o.registration_pending),
+        o.knec_code || null,
+        o.ownership || null,
+        o.official_email || null,
+        o.official_phone || null,
+        o.physical_address || null,
+        o.sub_county || null,
+        o.website || null,
+        o.head_teacher_name || null,
+        input.source === 'self_service' ? 'pending' : 'verified',
+        input.source === 'self_service' ? null : new Date().toISOString(),
+        input.source === 'self_service' ? null : 'Platform team',
+        schoolId,
+      ]
+    );
     await withDatabaseSchema(schemaName, async () => {
       await migrateTenantSchema();
-      await seedNewSchool({ name: input.name, phone: input.phone, email, country: input.country, curriculum: input.curriculum });
+      await seedNewSchool({
+        name: input.name,
+        phone: input.official?.official_phone || input.phone,
+        email: input.official?.official_email || email,
+        address: input.official?.physical_address,
+        website: input.official?.website,
+        country: input.country,
+        curriculum: input.curriculum,
+      });
       await createUserAccount(database, {
         id: adminId,
         schoolId,
@@ -267,13 +324,45 @@ publicRouter.post(
       student_estimate: { type: 'int', min: 1, max: 100000 },
       registrant_role: { type: 'enum', values: ['director', 'principal', 'deputy_principal', 'administrator', 'bursar', 'teacher', 'other'] },
       heard_about: { type: 'string', max: 64 },
+      // Official school details (used to verify the school).
+      ownership: { type: 'enum', required: true, values: ['public', 'private', 'faith_based', 'community', 'international'] },
+      registration_number: { type: 'string', max: 64, label: 'registration number' },
+      registration_pending: { type: 'boolean' },
+      knec_code: { type: 'string', max: 32, label: 'KNEC centre code' },
+      sub_county: { type: 'string', max: 128, label: 'sub-county' },
+      physical_address: { type: 'text', required: true, max: 500, label: 'physical address' },
+      official_email: { type: 'email', required: true, label: 'school email' },
+      official_phone: { type: 'phone', required: true, label: 'school phone' },
+      website: { type: 'string', max: 255 },
+      head_teacher_name: { type: 'string', required: true, max: 255, label: 'head teacher’s name' },
     });
+    if (!values.county) throw badRequest('County is required.', { fields: { county: 'County is required.' } });
+    if (!values.registration_number && !values.registration_pending) {
+      throw badRequest('Enter the Ministry of Education registration number, or tick that registration is in progress.', {
+        fields: { registration_number: 'Enter the registration number, or tick that registration is in progress.' },
+      });
+    }
     const password = assertPassword(req.body?.password);
     if (req.body?.accept_terms !== true) throw badRequest('Please accept the Terms of Service and Privacy Policy to continue.');
+    if (req.body?.authorised !== true) {
+      throw badRequest('Please confirm you are authorised by the school to register it.', { fields: { authorised: 'Required.' } });
+    }
 
     const result = await provisionSchool({
       registrantRole: values.registrant_role,
       heardAbout: values.heard_about,
+      official: {
+        registration_number: values.registration_number,
+        registration_pending: Boolean(values.registration_pending) && !values.registration_number,
+        knec_code: values.knec_code,
+        ownership: values.ownership,
+        official_email: values.official_email,
+        official_phone: values.official_phone,
+        physical_address: values.physical_address,
+        sub_county: values.sub_county,
+        website: values.website,
+        head_teacher_name: values.head_teacher_name,
+      },
       name: values.school_name,
       adminFirstName: values.first_name,
       adminLastName: values.last_name,
@@ -345,7 +434,7 @@ publicRouter.post(
 
 async function schoolBySlug(slug: string) {
   const { rows } = await database.query<any>(
-    `SELECT id, name, slug, schema_name, status, logo_url, country, county FROM public.schools WHERE slug = $1;`,
+    `SELECT id, name, slug, schema_name, status, logo_url, country, county, verification_status FROM public.schools WHERE slug = $1;`,
     [slug]
   );
   const school = rows[0];
@@ -387,7 +476,9 @@ publicRouter.get(
         email: details.email,
         address: details.address,
         website: details.website,
-        admissions_open: details.admissions_open !== false,
+        // Online admissions open once the school has been verified.
+        admissions_open: details.admissions_open !== false && school.verification_status === 'verified',
+        verified: school.verification_status === 'verified',
         grades: details.grades,
       },
     };
@@ -413,6 +504,9 @@ publicRouter.post(
       notes: { type: 'text', max: 2000 },
     });
 
+    if (school.verification_status !== 'verified') {
+      throw badRequest('This school is not accepting online applications yet. Please contact the school directly.');
+    }
     const applicationNo = await withDatabaseSchema(school.schema_name, async () => {
       const open = await database.query<{ value: string }>(`SELECT value FROM school_settings WHERE key = 'admissions_open';`);
       if (open.rows[0] && JSON.parse(open.rows[0].value) === false) {
@@ -491,8 +585,8 @@ platformRouter.get(
     const { rows } = await database.query<any>(
       `SELECT s.id, s.name, s.slug, s.admin_email, s.status, s.plan, s.trial_ends_at, s.country, s.county,
               s.phone, s.school_type, s.curriculum, s.student_estimate, s.contact_name, s.source, s.created_at,
-              s.schema_name
-       FROM public.schools s ORDER BY s.created_at DESC;`
+              s.schema_name, s.verification_status, s.registration_number, s.registration_pending, s.ownership
+       FROM public.schools s ORDER BY (s.verification_status = 'pending') DESC, s.created_at DESC;`
     );
     const schools = [];
     for (const school of rows) {
@@ -549,9 +643,18 @@ platformRouter.patch(
         status: { type: 'enum', values: ['active', 'suspended'] },
         plan: { type: 'enum', values: ['trial', 'starter', 'growth', 'enterprise'] },
         trial_ends_at: { type: 'date' },
+        verification_status: { type: 'enum', values: ['pending', 'verified', 'rejected'] },
+        verification_notes: { type: 'text', max: 2000 },
       },
       true
     );
+    if (values.verification_status === 'rejected' && !values.verification_notes) {
+      throw badRequest('Add a note explaining what the school needs to correct.');
+    }
+    if (values.verification_status) {
+      (values as any).verified_at = values.verification_status === 'verified' ? new Date().toISOString() : null;
+      (values as any).verified_by = values.verification_status === 'verified' ? req.user.name : null;
+    }
     const keys = Object.keys(values);
     if (!keys.length) throw badRequest('Nothing to update.');
     const { rows } = await database.query(
@@ -560,9 +663,65 @@ platformRouter.patch(
       [...keys.map((k) => values[k]), req.params.id]
     );
     if (!rows.length) throw notFound('School');
+    if (values.verification_status && values.verification_status !== 'pending') {
+      await notifyVerification(String(req.params.id), values.verification_status, values.verification_notes).catch((e) =>
+        console.error('[Platform] Verification notice failed', e)
+      );
+    }
     return { success: true };
   })
 );
+
+/** Full details of one school, for verification and support. */
+platformRouter.get(
+  '/schools/:id',
+  handle(async (req) => {
+    const { rows } = await database.query<any>('SELECT * FROM public.schools WHERE id = $1;', [req.params.id]);
+    const school = rows[0];
+    if (!school) throw notFound('School');
+    const details = await withDatabaseSchema(school.schema_name, async () => {
+      const people = await database.query<any>(
+        `SELECT first_name, last_name, email, phone, role, status, last_login_at, created_at FROM users
+         WHERE role IN ('admin', 'super_admin', 'principal', 'deputy_principal', 'board') ORDER BY role, first_name;`
+      );
+      const counts = await database.query<any>(
+        `SELECT (SELECT COUNT(*) FROM students WHERE status = 'active') AS students,
+                (SELECT COUNT(*) FROM teachers WHERE status = 'active') AS staff,
+                (SELECT COUNT(*) FROM classes WHERE is_active) AS classes,
+                (SELECT COUNT(*) FROM users) AS accounts,
+                (SELECT MAX(last_login_at) FROM users) AS last_active;`
+      );
+      return { leadership: people.rows, counts: counts.rows[0] };
+    }).catch(() => ({ leadership: [], counts: {} }));
+    const { schema_name: _hidden, ...publicFields } = school;
+    return { school: publicFields, ...details };
+  })
+);
+
+/** Tells a school's administrators the outcome of verification (email/SMS when configured). */
+async function notifyVerification(schoolId: string, status: string, notes?: string | null) {
+  const school = (await database.query<any>('SELECT name, schema_name, slug FROM public.schools WHERE id = $1;', [schoolId])).rows[0];
+  if (!school) return;
+  await withDatabaseSchema(school.schema_name, async () => {
+    const admins = await database.query<any>(`SELECT first_name, last_name, email, phone FROM users WHERE role IN ('admin', 'super_admin') AND status = 'active';`);
+    for (const a of admins.rows) {
+      const verified = status === 'verified';
+      const lines = verified
+        ? [`Hi ${a.first_name},`, `${school.name} has been verified. Online admissions and bulk SMS/email are now available.`]
+        : [`Hi ${a.first_name},`, `We couldn’t verify ${school.name} yet.`, notes || 'Please review your school details.', 'Update them in School profile and we’ll check again.'];
+      await notify({
+        name: `${a.first_name} ${a.last_name}`,
+        email: a.email,
+        phone: a.phone,
+        subject: verified ? `${school.name} is verified` : `Action needed to verify ${school.name}`,
+        text: lines.join('\n\n'),
+        html: emailHtml({ heading: verified ? 'Your school is verified' : 'Verification needs attention', paragraphs: lines, footer: 'Schoolhouse verification team' }),
+        sms: verified ? `${school.name} is now verified on Schoolhouse.` : `Schoolhouse: we need more details to verify ${school.name}. See School profile.`,
+        actor: 'Platform team',
+      });
+    }
+  });
+}
 
 platformRouter.get(
   '/leads',

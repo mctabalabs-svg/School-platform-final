@@ -37,7 +37,10 @@ export async function initDatabase(): Promise<void> {
   for (const school of schools.rows) {
     await withDatabaseSchema(school.schema_name, async () => {
       await migrateTenantSchema();
-      if (school.id === DEMO_SCHOOL_ID && demoEnabled()) await seedDemoSchool();
+      if (school.id === DEMO_SCHOOL_ID && demoEnabled()) {
+        await seedDemoSchool();
+        await ensureDemoExtras();
+      }
       // Parents' logins take their phone number from the guardian record when missing.
       await database.query(
         `UPDATE users u SET phone = g.phone FROM guardians g
@@ -66,6 +69,25 @@ export async function initDatabase(): Promise<void> {
       );
     });
   }
+}
+
+/** Demo additions that are safe to apply to an already-seeded demo school. */
+async function ensureDemoExtras() {
+  await database.query(
+    `UPDATE public.schools SET registration_number = 'MOE/PR/2014/0457', knec_code = '20401023', ownership = 'private',
+       official_email = 'office@greenfield.edu', official_phone = '+254700123456', county = 'Nairobi', sub_county = 'Dagoretti North',
+       physical_address = 'Off Ngong Road, P.O. Box 12345-00100, Nairobi', website = 'https://greenfield.edu',
+       head_teacher_name = 'Jeremiah Thorne', school_type = 'junior_secondary', verification_status = 'verified',
+       verified_at = COALESCE(verified_at, CURRENT_TIMESTAMP), verified_by = COALESCE(verified_by, 'Platform team')
+     WHERE id = $1 AND registration_number IS NULL;`,
+    [DEMO_SCHOOL_ID]
+  );
+  await database.query(
+    `INSERT INTO users (id, school_id, email, password_hash, first_name, last_name, role, status, phone, job_title)
+     VALUES ('usr-board-01', $1, 'board@greenfield.edu', $2, 'Margaret', 'Otieno', 'board', 'active', '+254722600700', 'Chair, Board of Management')
+     ON CONFLICT (id) DO NOTHING;`,
+    [DEMO_SCHOOL_ID, bcrypt.hashSync('Board@2026!', 10)]
+  );
 }
 
 async function bootstrapPlatformAdmin() {

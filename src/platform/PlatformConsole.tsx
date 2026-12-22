@@ -5,7 +5,7 @@ import { api } from '../lib/api';
 import { useApi } from '../lib/useApi';
 import { BRAND } from '../lib/brand';
 import { formatDate, formatNumber, timeAgo, titleCase } from '../lib/format';
-import { Badge, Button, Card, EmptyState, ErrorState, Field, Input, Loading, Modal, Notice, SearchInput, Select, Stat, Table, Tabs, Td, Th, Tr, statusTone, useConfirm, useToast } from '../ui';
+import { Badge, Button, Card, EmptyState, ErrorState, Field, Input, Loading, Modal, Notice, SearchInput, Select, Stat, Table, Tabs, Td, Textarea, Th, Tr, statusTone, useConfirm, useToast } from '../ui';
 import { Logo } from '../marketing/MarketingLayout';
 
 export default function PlatformConsole() {
@@ -50,6 +50,8 @@ function Schools({ onChange }: { onChange: () => void }) {
   const { data, loading, error, reload } = useApi<any>('/platform/schools');
   const [search, setSearch] = useState('');
   const [creating, setCreating] = useState(false);
+  const [reviewing, setReviewing] = useState<string | null>(null);
+  const pendingReview = (data?.schools || []).filter((s: any) => s.verification_status === 'pending').length;
   const rows = useMemo(() => (data?.schools || []).filter((s: any) => !search || `${s.name} ${s.admin_email} ${s.county}`.toLowerCase().includes(search.toLowerCase())), [data, search]);
   const update = async (s: any, values: Record<string, string>, message: string) => {
     try {
@@ -65,18 +67,23 @@ function Schools({ onChange }: { onChange: () => void }) {
     <div>
       <div className="mb-4 flex flex-wrap gap-3">
         <SearchInput value={search} onChange={setSearch} placeholder="Search schools" className="max-w-sm flex-1" />
+        {pendingReview > 0 && <Badge tone="gold" className="self-center">{pendingReview} awaiting verification</Badge>}
         <Button className="ml-auto" icon={<Plus className="h-4 w-4" />} onClick={() => setCreating(true)}>Provision a school</Button>
       </div>
       <Card padded={false}>
         {loading && !data ? <Loading /> : error ? <div className="p-5"><ErrorState message={error} onRetry={reload} /></div> : !rows.length ? <EmptyState icon={<School className="h-5 w-5" />} title="No schools yet" /> : (
           <Table>
-            <thead><tr><Th>School</Th><Th>Contact</Th><Th align="right">Learners</Th><Th align="right">Staff</Th><Th>Last active</Th><Th>Plan</Th><Th>Status</Th><Th /></tr></thead>
+            <thead><tr><Th>School</Th><Th>Verification</Th><Th>Contact</Th><Th align="right">Learners</Th><Th align="right">Staff</Th><Th>Last active</Th><Th>Plan</Th><Th>Status</Th><Th /></tr></thead>
             <tbody>
               {rows.map((s: any) => {
                 const trialLeft = s.plan === 'trial' && s.trial_ends_at ? Math.ceil((new Date(s.trial_ends_at).getTime() - Date.now()) / 86_400_000) : null;
                 return (
                   <Tr key={s.id}>
-                    <Td><span className="block font-medium text-ink">{s.name}</span><span className="text-xs text-muted">{[s.county, s.curriculum, titleCase(s.school_type)].filter(Boolean).join(' · ')} · joined {formatDate(s.created_at)}</span></Td>
+                    <Td><button type="button" onClick={() => setReviewing(s.id)} className="block text-left font-medium text-ink hover:text-brand-700">{s.name}</button><span className="text-xs text-muted">{[s.county, s.curriculum, titleCase(s.school_type)].filter(Boolean).join(' · ')} · joined {formatDate(s.created_at)}</span></Td>
+                    <Td>
+                      <Badge tone={s.verification_status === 'verified' ? 'green' : s.verification_status === 'rejected' ? 'red' : 'gold'}>{titleCase(s.verification_status)}</Badge>
+                      {s.verification_status !== 'verified' && <button type="button" onClick={() => setReviewing(s.id)} className="mt-1 block text-xs font-semibold text-brand-700">Review →</button>}
+                    </Td>
                     <Td><span className="block">{s.contact_name || '—'}</span><span className="text-xs text-muted">{s.admin_email}{s.phone ? ` · ${s.phone}` : ''}</span></Td>
                     <Td align="right">{formatNumber(s.students)}{s.student_estimate ? <span className="block text-xs text-muted">of ~{s.student_estimate}</span> : null}</Td>
                     <Td align="right">{formatNumber(s.staff)}</Td>
@@ -103,6 +110,7 @@ function Schools({ onChange }: { onChange: () => void }) {
           </Table>
         )}
       </Card>
+      {reviewing && <ReviewSchoolModal id={reviewing} onClose={() => setReviewing(null)} onDone={() => { void reload(); onChange(); }} />}
       {creating && <ProvisionModal onClose={() => setCreating(false)} onDone={() => { void reload(); onChange(); }} />}
     </div>
   );
@@ -170,5 +178,96 @@ function Leads({ onChange }: { onChange: () => void }) {
         </Table>
       )}
     </Card>
+  );
+}
+
+const OWNERSHIP: Record<string, string> = { public: 'Public', private: 'Private', faith_based: 'Faith-based', community: 'Community', international: 'International' };
+
+function ReviewSchoolModal({ id, onClose, onDone }: { id: string; onClose: () => void; onDone: () => void }) {
+  const toast = useToast();
+  const { data, loading } = useApi<any>(`/platform/schools/${id}`);
+  const [notes, setNotes] = useState('');
+  const [saving, setSaving] = useState('');
+  const [error, setError] = useState('');
+  const decide = async (status: 'verified' | 'rejected' | 'pending') => {
+    setSaving(status);
+    setError('');
+    try {
+      await api.patch(`/platform/schools/${id}`, { verification_status: status, verification_notes: notes || null });
+      toast(status === 'verified' ? 'School verified — the administrators have been notified' : status === 'rejected' ? 'School asked to correct its details' : 'Marked as pending');
+      onDone();
+      onClose();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setSaving('');
+    }
+  };
+  const s = data?.school;
+  return (
+    <Modal open onClose={onClose} size="lg" title={s ? s.name : 'School'} description={s ? `Registered ${formatDate(s.created_at)} · ${s.source === 'self_service' ? 'self-service sign-up' : s.source}` : undefined}
+      footer={s && (
+        <>
+          <Button variant="ghost" className="mr-auto text-rose-700" onClick={() => decide('rejected')} loading={saving === 'rejected'}>Ask for corrections</Button>
+          {s.verification_status !== 'pending' && <Button variant="secondary" onClick={() => decide('pending')} loading={saving === 'pending'}>Mark pending</Button>}
+          <Button onClick={() => decide('verified')} loading={saving === 'verified'} disabled={s.verification_status === 'verified'}>Verify school</Button>
+        </>
+      )}>
+      {loading || !s ? <Loading /> : (
+        <div className="space-y-5 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone={s.verification_status === 'verified' ? 'green' : s.verification_status === 'rejected' ? 'red' : 'gold'}>{titleCase(s.verification_status)}</Badge>
+            {s.verified_at && <span className="text-xs text-muted">Verified {formatDate(s.verified_at)} by {s.verified_by}</span>}
+          </div>
+          <section>
+            <h3 className="mb-2 font-semibold text-ink">Official identity</h3>
+            <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
+              {[
+                ['Registration no.', s.registration_number || (s.registration_pending ? 'Registration in progress' : 'Not provided')],
+                ['KNEC centre code', s.knec_code],
+                ['Ownership', OWNERSHIP[s.ownership]],
+                ['Type / curriculum', [titleCase(s.school_type), s.curriculum].filter(Boolean).join(' · ')],
+                ['Head teacher', s.head_teacher_name],
+                ['Learners (stated)', s.student_estimate],
+              ].map(([k, v]) => (
+                <div key={k as string}><dt className="text-xs text-muted">{k}</dt><dd className="font-medium text-ink">{v || '—'}</dd></div>
+              ))}
+            </dl>
+          </section>
+          <section>
+            <h3 className="mb-2 font-semibold text-ink">Location & contacts</h3>
+            <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
+              {[
+                ['County / sub-county', [s.county, s.sub_county].filter(Boolean).join(' · ')],
+                ['Physical address', s.physical_address],
+                ['School phone', s.official_phone],
+                ['School email', s.official_email],
+                ['Website', s.website],
+                ['Registered by', `${s.contact_name || '—'} (${titleCase(s.registrant_role) || 'role not given'}) · ${s.admin_email}`],
+              ].map(([k, v]) => (
+                <div key={k as string}><dt className="text-xs text-muted">{k}</dt><dd className="font-medium text-ink break-words">{v || '—'}</dd></div>
+              ))}
+            </dl>
+          </section>
+          <section>
+            <h3 className="mb-2 font-semibold text-ink">Leadership on the platform</h3>
+            <ul className="divide-y divide-line rounded-xl border border-line">
+              {data.leadership.map((p: any, i: number) => (
+                <li key={i} className="flex items-center justify-between gap-3 px-3 py-2">
+                  <span className="min-w-0"><span className="block truncate font-medium">{p.first_name} {p.last_name}</span><span className="block truncate text-xs text-muted">{[p.email, p.phone].filter(Boolean).join(' · ')}</span></span>
+                  <Badge>{titleCase(p.role)}{p.status !== 'active' ? ` · ${p.status}` : ''}</Badge>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-2 text-xs text-muted">{data.counts.students ?? 0} learners · {data.counts.staff ?? 0} staff · {data.counts.classes ?? 0} classes · last active {data.counts.last_active ? timeAgo(data.counts.last_active) : 'never'}</p>
+          </section>
+          <Notice tone="info">Check the registration number against the Ministry of Education / KNEC records and call the school phone before verifying.</Notice>
+          <Field label="Note to the school" hint="Required when asking for corrections. Shown to the school’s administrators.">
+            <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={s.verification_notes || 'e.g. The registration number doesn’t match Ministry records — please check and update it.'} />
+          </Field>
+          {error && <Notice tone="error">{error}</Notice>}
+        </div>
+      )}
+    </Modal>
   );
 }

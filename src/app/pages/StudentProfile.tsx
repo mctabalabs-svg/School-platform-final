@@ -21,7 +21,7 @@ import {
   Loading,
   Modal,
   Notice,
-  Progress,
+  Progress,
   Select,
   Table,
   Tabs,
@@ -47,7 +47,7 @@ export default function StudentProfile() {
   const [tab, setTab] = useState<Tab>('overview');
   const [editing, setEditing] = useState(false);
   const canManage = can(user, 'leadership');
-  const isStaff = can(user, 'staff');
+  const isStaff = can(user, 'staff') || user?.role === 'board';
 
   if (loading && !data) return <Loading />;
   if (error) return <ErrorState message={error} onRetry={reload} />;

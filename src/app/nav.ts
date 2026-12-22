@@ -1,5 +1,6 @@
 import {
   Bell,
+  Building2,
   BookOpen,
   Bus,
   CalendarDays,
@@ -36,37 +37,41 @@ export interface NavGroup {
 }
 
 const portal: Role[] = ['parent', 'student'];
-const everyone: Role[] = [...ROLE_GROUPS.staff, ...portal];
+const board: Role[] = ['board'];
+const everyone: Role[] = [...ROLE_GROUPS.staff, ...board, ...portal];
 
 export const NAV: NavGroup[] = [
   {
     label: '',
-    items: [{ to: '/app', label: 'Dashboard', icon: Home, roles: everyone }],
+    items: [
+      { to: '/app', label: 'Dashboard', icon: Home, roles: everyone },
+      { to: '/app/school', label: 'School profile', icon: Building2, roles: [...ROLE_GROUPS.leadership, 'accountant', ...board] },
+    ],
   },
   {
     label: 'People',
     items: [
-      { to: '/app/students', label: 'Students', icon: GraduationCap, roles: [...ROLE_GROUPS.staff, 'parent'], labelFor: { parent: 'My children' } },
+      { to: '/app/students', label: 'Students', icon: GraduationCap, roles: [...ROLE_GROUPS.staff, ...board, 'parent'], labelFor: { parent: 'My children' } },
       { to: '/app/admissions', label: 'Admissions', icon: UserPlus, roles: ROLE_GROUPS.leadership },
       { to: '/app/guardians', label: 'Parents & guardians', icon: UsersRound, roles: ROLE_GROUPS.staff },
-      { to: '/app/staff', label: 'Staff', icon: Users, roles: ROLE_GROUPS.staff },
+      { to: '/app/staff', label: 'Staff', icon: Users, roles: [...ROLE_GROUPS.staff, ...board] },
     ],
   },
   {
     label: 'Academics',
     items: [
-      { to: '/app/classes', label: 'Classes & subjects', icon: School, roles: ROLE_GROUPS.academic, labelFor: { teacher: 'My classes' } },
+      { to: '/app/classes', label: 'Classes & subjects', icon: School, roles: [...ROLE_GROUPS.academic, ...board], labelFor: { teacher: 'My classes' } },
       { to: '/app/timetable', label: 'Timetable', icon: CalendarRange, roles: everyone },
-      { to: '/app/attendance', label: 'Attendance', icon: ClipboardCheck, roles: ROLE_GROUPS.academic },
+      { to: '/app/attendance', label: 'Attendance', icon: ClipboardCheck, roles: [...ROLE_GROUPS.academic, ...board] },
       { to: '/app/gradebook', label: 'Gradebook', icon: NotebookPen, roles: ROLE_GROUPS.academic },
       { to: '/app/homework', label: 'Homework', icon: NotebookPen, roles: portal },
-      { to: '/app/reports', label: 'Report cards', icon: FileSpreadsheet, roles: [...ROLE_GROUPS.academic, ...portal] },
+      { to: '/app/reports', label: 'Report cards', icon: FileSpreadsheet, roles: [...ROLE_GROUPS.academic, ...board, ...portal] },
     ],
   },
   {
     label: 'Finance',
     items: [
-      { to: '/app/finance', label: 'Fees & finance', icon: Wallet, roles: ROLE_GROUPS.finance },
+      { to: '/app/finance', label: 'Fees & finance', icon: Wallet, roles: [...ROLE_GROUPS.finance, ...board] },
       { to: '/app/fees', label: 'Fees & payments', icon: Wallet, roles: portal },
     ],
   },

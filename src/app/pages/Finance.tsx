@@ -1,7 +1,7 @@
 import { FormEvent, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Download, FileText, Layers, MessageSquare, Plus, Printer, Receipt, Trash2, Wallet } from 'lucide-react';
-import { useAuth } from '../../lib/auth';
+import { useAuth, useReadOnly } from '../../lib/auth';
 import { api, qs } from '../../lib/api';
 import { useApi, useDebounced } from '../../lib/useApi';
 import { downloadCsv, formatDate, formatMoney, formatMoneyCompact, fullName, methodLabel, titleCase, todayIso } from '../../lib/format';
@@ -42,12 +42,13 @@ export default function Finance() {
   const tab = (params.get('tab') as Tab) || 'overview';
   const [recording, setRecording] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const readOnly = useReadOnly();
   return (
     <div>
       <PageHeader
         title="Fees & finance"
-        description="Billing, collections, receipts and expenses."
-        actions={<Button icon={<Plus className="h-4 w-4" />} onClick={() => setRecording(true)}>Record payment</Button>}
+        description={readOnly ? 'Board view: billing, collections, receipts and expenses (view-only).' : 'Billing, collections, receipts and expenses.'}
+        actions={!readOnly && <Button icon={<Plus className="h-4 w-4" />} onClick={() => setRecording(true)}>Record payment</Button>}
       />
       <Tabs
         tabs={[
@@ -132,6 +133,7 @@ function Structures() {
   const { data, loading, reload } = useApi<any>('/fee-structures');
   const [editing, setEditing] = useState<any>(null);
   const [billing, setBilling] = useState<string | null>(null);
+  const readOnly = useReadOnly();
   const bill = async (s: any) => {
     const ok = await confirm({
       title: `Bill “${s.name}”?`,
@@ -152,7 +154,7 @@ function Structures() {
   };
   return (
     <div>
-      <div className="mb-4 flex justify-end"><Button icon={<Plus className="h-4 w-4" />} onClick={() => setEditing({})}>New fee structure</Button></div>
+      {!readOnly && <div className="mb-4 flex justify-end"><Button icon={<Plus className="h-4 w-4" />} onClick={() => setEditing({})}>New fee structure</Button></div>}
       {loading && !data ? <Loading /> : !data.structures.length ? (
         <Card><EmptyState icon={<Layers className="h-5 w-5" />} title="No fee structures yet" description="Define what each grade pays per term — tuition, lunch, activity fees — then bill every learner in one click." action={<Button onClick={() => setEditing({})}>Create fee structure</Button>} /></Card>
       ) : (
@@ -173,14 +175,14 @@ function Structures() {
               </ul>
               <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-4">
                 <span className="text-xs text-muted">{s.invoices_issued} invoices issued</span>
-                <div className="flex gap-2">
+                {!readOnly && <div className="flex gap-2">
                   <Button size="sm" variant="ghost" onClick={() => setEditing(s)}>Edit</Button>
                   <Button size="sm" variant="ghost" icon={<Trash2 className="h-3.5 w-3.5" />} aria-label="Delete" onClick={async () => {
                     if ((await confirm({ title: 'Delete this fee structure?', danger: true, confirmLabel: 'Delete' })) === false) return;
                     try { await api.del(`/fee-structures/${s.id}`); toast('Deleted'); void reload(); } catch (e: any) { toast(e.message, 'error'); }
                   }} />
                   <Button size="sm" onClick={() => bill(s)} loading={billing === s.id}>Bill learners</Button>
-                </div>
+                </div>}
               </div>
             </Card>
           ))}
@@ -263,13 +265,14 @@ function Invoices() {
   const [search, setSearch] = useState('');
   const { data, loading, reload } = useApi<any>(`/invoices${qs({ status })}`);
   const [creating, setCreating] = useState(false);
+  const readOnly = useReadOnly();
   const rows = useMemo(() => (data?.invoices || []).filter((i: any) => !search || `${i.student_name} ${i.admission_no} ${i.invoice_no}`.toLowerCase().includes(search.toLowerCase())), [data, search]);
   return (
     <div>
       <div className="mb-4 flex flex-wrap gap-3">
         <SearchInput value={search} onChange={setSearch} placeholder="Search invoices" className="max-w-sm flex-1" />
         <Select value={status} onChange={(e) => setStatus(e.target.value)} className="w-40" aria-label="Status"><option value="issued">Issued</option><option value="void">Voided</option><option value="">All</option></Select>
-        <Button variant="secondary" icon={<Plus className="h-4 w-4" />} onClick={() => setCreating(true)} className="ml-auto">One-off invoice</Button>
+        {!readOnly && <Button variant="secondary" icon={<Plus className="h-4 w-4" />} onClick={() => setCreating(true)} className="ml-auto">One-off invoice</Button>}
       </div>
       <Card padded={false}>
         {loading && !data ? <Loading /> : !rows.length ? <EmptyState icon={<FileText className="h-5 w-5" />} title="No invoices" description="Bill learners from a fee structure, or raise a one-off invoice for uniforms, trips or damages." /> : (
@@ -285,7 +288,7 @@ function Invoices() {
                   <Td align="right" className="font-semibold">{formatMoney(i.total, settings.currency)}</Td>
                   <Td><Badge tone={statusTone(i.status)}>{titleCase(i.status)}</Badge></Td>
                   <Td align="right">
-                    {i.status === 'issued' && <Button size="sm" variant="ghost" onClick={async () => {
+                    {i.status === 'issued' && !readOnly && <Button size="sm" variant="ghost" onClick={async () => {
                       const reason = await confirm({ title: `Void ${i.invoice_no}?`, message: 'The amount is removed from the learner’s balance. This is recorded in the audit log.', requireReason: true, danger: true, confirmLabel: 'Void invoice' });
                       if (reason === false) return;
                       try { await api.post(`/invoices/${i.id}/void`, { reason }); toast('Invoice voided'); void reload(); } catch (e: any) { toast(e.message, 'error'); }
@@ -385,6 +388,7 @@ function Payments() {
   const [method, setMethod] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
+  const readOnly = useReadOnly();
   const { data, loading, reload } = useApi<any>(`/payments${qs({ method, from, to })}`);
   const total = (data?.payments || []).filter((p: any) => p.status === 'completed').reduce((s: number, p: any) => s + Number(p.amount), 0);
   return (
@@ -410,7 +414,7 @@ function Payments() {
                   <Td align="right" className="font-semibold">{formatMoney(p.amount, settings.currency)}</Td>
                   <Td><Badge tone={statusTone(p.status)}>{titleCase(p.status)}</Badge></Td>
                   <Td align="right">
-                    {p.status === 'completed' && <Button size="sm" variant="ghost" onClick={async () => {
+                    {p.status === 'completed' && !readOnly && <Button size="sm" variant="ghost" onClick={async () => {
                       const reason = await confirm({ title: `Reverse ${p.receipt_no}?`, message: `${formatMoney(p.amount, settings.currency)} will be added back to ${p.student_name}’s balance.`, requireReason: true, danger: true, confirmLabel: 'Reverse payment' });
                       if (reason === false) return;
                       try { await api.post(`/payments/${p.id}/reverse`, { reason }); toast('Payment reversed'); void reload(); } catch (e: any) { toast(e.message, 'error'); }
@@ -473,6 +477,7 @@ function Balances() {
   const confirm = useConfirm();
   const classes = useApi<any>('/classes');
   const [classId, setClassId] = useState('');
+  const readOnly = useReadOnly();
   const { data, loading } = useApi<any>(`/balances${qs({ class_id: classId })}`);
   const total = (data?.balances || []).reduce((s: number, b: any) => s + Number(b.balance), 0);
   const remind = async () => {
@@ -492,7 +497,7 @@ function Balances() {
         <span className="text-sm text-muted">{data?.balances.length ?? '…'} learners owe <strong className="text-rose-700">{formatMoney(total, settings.currency)}</strong></span>
         <div className="ml-auto flex gap-2">
           <Button variant="secondary" icon={<Download className="h-4 w-4" />} disabled={!data?.balances.length} onClick={() => downloadCsv('fee-balances.csv', data.balances.map((b: any) => ({ admission_no: b.student_id, name: `${b.first_name} ${b.last_name}`, class: b.class_name, guardian: b.guardian_name, phone: b.guardian_phone, billed: b.billed, paid: b.paid, balance: b.balance })))}>Export</Button>
-          <Button icon={<MessageSquare className="h-4 w-4" />} onClick={remind} disabled={!data?.balances.length}>SMS reminders</Button>
+          {!readOnly && <Button icon={<MessageSquare className="h-4 w-4" />} onClick={remind} disabled={!data?.balances.length}>SMS reminders</Button>}
         </div>
       </div>
       <Card padded={false}>
@@ -529,6 +534,7 @@ function Expenses() {
   const confirm = useConfirm();
   const { data, loading, reload } = useApi<any>('/expenses');
   const [adding, setAdding] = useState(false);
+  const readOnly = useReadOnly();
   const [form, setForm] = useState({ category: 'Utilities', description: '', amount: '', spent_on: todayIso(), payee: '', reference: '' });
   const [saving, setSaving] = useState(false);
   const byCategory = useMemo(() => {
@@ -554,7 +560,7 @@ function Expenses() {
   return (
     <div className="grid gap-6 xl:grid-cols-[1fr_320px]">
       <Card padded={false}>
-        <div className="flex items-center justify-between border-b border-line px-5 py-4"><h3 className="text-sm font-semibold">Expenses</h3><Button size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setAdding(true)}>Record expense</Button></div>
+        <div className="flex items-center justify-between border-b border-line px-5 py-4"><h3 className="text-sm font-semibold">Expenses</h3>{!readOnly && <Button size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setAdding(true)}>Record expense</Button>}</div>
         {loading && !data ? <Loading /> : !data.expenses.length ? <EmptyState title="No expenses recorded" /> : (
           <Table>
             <thead><tr><Th>Date</Th><Th>Category</Th><Th>Description</Th><Th>Payee</Th><Th align="right">Amount</Th><Th /></tr></thead>
@@ -566,10 +572,10 @@ function Expenses() {
                   <Td>{e.description}{e.reference && <span className="block text-xs text-muted">Ref {e.reference}</span>}</Td>
                   <Td className="text-muted">{e.payee || '—'}</Td>
                   <Td align="right" className="font-semibold">{formatMoney(e.amount, settings.currency)}</Td>
-                  <Td align="right"><Button size="sm" variant="ghost" aria-label="Delete" icon={<Trash2 className="h-3.5 w-3.5" />} onClick={async () => {
+                  <Td align="right">{!readOnly && <Button size="sm" variant="ghost" aria-label="Delete" icon={<Trash2 className="h-3.5 w-3.5" />} onClick={async () => {
                     if ((await confirm({ title: 'Delete this expense?', danger: true, confirmLabel: 'Delete' })) === false) return;
                     try { await api.del(`/expenses/${e.id}`); void reload(); } catch (err: any) { toast(err.message, 'error'); }
-                  }} /></Td>
+                  }} />}</Td>
                 </Tr>
               ))}
             </tbody>

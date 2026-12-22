@@ -658,7 +658,7 @@ const staffSchema: Schema = {
   emergency_contact: { type: 'string', max: 255 },
 };
 
-const LOGIN_ROLES = ['admin', 'principal', 'deputy_principal', 'teacher', 'accountant', 'librarian', 'nurse', 'staff'] as const;
+const LOGIN_ROLES = ['admin', 'principal', 'deputy_principal', 'teacher', 'accountant', 'librarian', 'nurse', 'staff', 'board'] as const;
 
 peopleRouter.get(
   '/staff',
@@ -882,7 +882,7 @@ peopleRouter.post(
 
 peopleRouter.get(
   '/users',
-  allow(['admin', 'super_admin', 'principal']),
+  allow(['admin', 'super_admin', 'principal', 'board']),
   handle(async () => {
     const { rows } = await database.query(
       `SELECT id, email, first_name, last_name, role, status, phone, last_login_at, created_at, must_change_password,

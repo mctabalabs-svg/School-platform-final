@@ -10,6 +10,7 @@ import {
   audit,
   badRequest,
   conflict,
+  forbidden,
   currentTerm,
   getSettings,
   handle,
@@ -643,6 +644,14 @@ operationsRouter.post(
     if (values.audience === 'fee_defaulters' && !hasRole(req.user, ROLES.finance)) {
       throw badRequest('Only finance staff can message fee defaulters.');
     }
+    // Bulk messaging unlocks after verification, so unverified accounts can't be used for spam.
+    const verification = await database.query<{ verification_status: string }>(
+      'SELECT verification_status FROM public.schools WHERE id = $1;',
+      [req.user.school_id]
+    );
+    if (verification.rows[0]?.verification_status !== 'verified') {
+      throw forbidden('Bulk SMS and email unlock once your school has been verified. This usually takes one working day.');
+    }
     const queued = await queueMessages(req.user.name, values.channel, values.audience, values.class_id, values.body, values.subject);
     const delivery = values.channel === 'sms' ? await deliverQueued(queued.batch_id) : { delivered: 0, configured: false };
     await audit(req.user, 'MESSAGES_QUEUED', 'messages', queued.batch_id, { ...queued, channel: values.channel, audience: values.audience });
@@ -870,7 +879,7 @@ operationsRouter.post(
 
 operationsRouter.get(
   '/audit-logs',
-  allow(['admin', 'super_admin', 'principal']),
+  allow(['admin', 'super_admin', 'principal', 'board']),
   handle(async (req) => {
     const { limit, offset } = paging(req, 100);
     const params: any[] = [];

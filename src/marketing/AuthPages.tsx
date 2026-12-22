@@ -1,11 +1,11 @@
 import { FormEvent, ReactNode, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Building2, Check, CheckCircle2, Eye, EyeOff, GraduationCap, Mail, School } from 'lucide-react';
+import { ArrowLeft, Building2, Check, CheckCircle2, Eye, EyeOff, GraduationCap, Mail, School, ShieldCheck } from 'lucide-react';
 import { api } from '../lib/api';
 import { usePublicConfig } from '../lib/useApi';
 import { useAuth } from '../lib/auth';
 import { BRAND, PLANS } from '../lib/brand';
-import { Button, Field, Input, Loading, Notice, Select, Textarea, cx } from '../ui';
+import { Button, Checkbox, Field, Input, Loading, Notice, Select, Textarea, cx } from '../ui';
 import { Logo } from './MarketingLayout';
 
 /* ------------------------------------------------------------------ */
@@ -57,6 +57,7 @@ const DEMO_ACCOUNTS = [
   { role: 'School admin', email: 'admin@greenfield.edu', password: 'Admin@2026!', note: 'Full school workspace' },
   { role: 'Teacher', email: 'e.vance@greenfield.edu', password: 'Teacher@2026!', note: 'Registers, marks, timetable' },
   { role: 'Bursar', email: 'bursar@greenfield.edu', password: 'Finance@2026!', note: 'Fees, receipts, expenses' },
+  { role: 'Board member', email: 'board@greenfield.edu', password: 'Board@2026!', note: 'View-only, whole school' },
   { role: 'Parent', email: 'carlos.martinez@gmail.com', password: 'Parent@2026!', note: 'Two children, M-Pesa' },
   { role: 'Student', email: 's.martinez@greenfield.edu', password: 'Student@2026!', note: 'Homework, results' },
 ];
@@ -215,6 +216,14 @@ const REGISTRANT_ROLES = [
   ['teacher', 'Teacher'],
   ['other', 'Other'],
 ];
+const OWNERSHIP = [
+  ['private', 'Private'],
+  ['public', 'Public'],
+  ['faith_based', 'Faith-based'],
+  ['community', 'Community'],
+  ['international', 'International'],
+];
+const KENYA_COUNTIES = ['Baringo', 'Bomet', 'Bungoma', 'Busia', 'Elgeyo-Marakwet', 'Embu', 'Garissa', 'Homa Bay', 'Isiolo', 'Kajiado', 'Kakamega', 'Kericho', 'Kiambu', 'Kilifi', 'Kirinyaga', 'Kisii', 'Kisumu', 'Kitui', 'Kwale', 'Laikipia', 'Lamu', 'Machakos', 'Makueni', 'Mandera', 'Marsabit', 'Meru', 'Migori', 'Mombasa', "Murang'a", 'Nairobi', 'Nakuru', 'Nandi', 'Narok', 'Nyamira', 'Nyandarua', 'Nyeri', 'Samburu', 'Siaya', 'Taita-Taveta', 'Tana River', 'Tharaka-Nithi', 'Trans Nzoia', 'Turkana', 'Uasin Gishu', 'Vihiga', 'Wajir', 'West Pokot'];
 const HEARD_ABOUT = ['Google search', 'Facebook / Instagram', 'WhatsApp', 'Another school', 'Event or conference', 'Our sales team', 'Other'];
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_RE = /^[+\d][\d\s()-]{8,20}$/;
@@ -227,6 +236,12 @@ function passwordChecks(password: string) {
   ];
 }
 
+const STEP_FIELDS: Record<1 | 2 | 3, string[]> = {
+  1: ['school_name', 'ownership', 'registration_number', 'knec_code', 'head_teacher_name', 'student_estimate'],
+  2: ['county', 'sub_county', 'physical_address', 'official_phone', 'official_email', 'website'],
+  3: ['first_name', 'last_name', 'email', 'phone', 'password', 'confirm', 'accept_terms', 'authorised'],
+};
+
 export function SignupPage() {
   const { signIn } = useAuth();
   const config = usePublicConfig();
@@ -238,41 +253,66 @@ export function SignupPage() {
   const [error, setError] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [form, setForm] = useState({
-    first_name: '',
-    last_name: '',
-    registrant_role: 'principal',
-    email: '',
-    phone: '',
+    // The school (official record)
     school_name: '',
     school_type: 'mixed',
     curriculum: 'CBC',
-    county: '',
+    ownership: 'private',
+    registration_number: '',
+    registration_pending: false,
+    knec_code: '',
+    head_teacher_name: '',
     student_estimate: '',
+    // Location & contacts (the school's own, not a person's)
+    county: '',
+    sub_county: '',
+    physical_address: '',
+    official_phone: '',
+    official_email: '',
+    website: '',
+    // The administrator's personal login
+    first_name: '',
+    last_name: '',
+    registrant_role: 'administrator',
+    email: '',
+    phone: '',
     heard_about: '',
     password: '',
     confirm: '',
     accept_terms: false,
+    authorised: false,
   });
   const set = (k: keyof typeof form) => (e: { target: { value: string } }) => {
     setForm((f) => ({ ...f, [k]: e.target.value }));
     setFieldErrors((errs) => ({ ...errs, [k]: '' }));
+  };
+  const toggle = (k: 'registration_pending' | 'accept_terms' | 'authorised') => (checked: boolean) => {
+    setForm((f) => ({ ...f, [k]: checked }));
+    setFieldErrors((errs) => ({ ...errs, [k]: '', ...(k === 'registration_pending' ? { registration_number: '' } : {}) }));
   };
   const checks = passwordChecks(form.password);
 
   const validateStep = (n: 1 | 2 | 3) => {
     const errs: Record<string, string> = {};
     if (n === 1) {
+      if (form.school_name.trim().length < 3) errs.school_name = 'Enter the school’s full official name.';
+      if (!form.registration_number.trim() && !form.registration_pending) errs.registration_number = 'Enter the registration number, or tick that registration is in progress.';
+      if (!form.head_teacher_name.trim()) errs.head_teacher_name = 'Enter the head teacher’s or principal’s name.';
+    }
+    if (n === 2) {
+      if (!form.county) errs.county = 'Choose the county.';
+      if (form.physical_address.trim().length < 5) errs.physical_address = 'Enter where the school is located.';
+      if (!PHONE_RE.test(form.official_phone.trim())) errs.official_phone = 'Enter the school’s phone number.';
+      if (!EMAIL_RE.test(form.official_email.trim())) errs.official_email = 'Enter the school’s email address.';
+    }
+    if (n === 3) {
       if (!form.first_name.trim()) errs.first_name = 'Enter your first name.';
       if (!form.last_name.trim()) errs.last_name = 'Enter your last name.';
       if (!EMAIL_RE.test(form.email.trim())) errs.email = 'Enter a valid email address.';
-      if (!PHONE_RE.test(form.phone.trim())) errs.phone = 'Enter a valid phone number, e.g. 0712 345 678.';
-    }
-    if (n === 2) {
-      if (form.school_name.trim().length < 3) errs.school_name = 'Enter your school’s full name.';
-    }
-    if (n === 3) {
+      if (!PHONE_RE.test(form.phone.trim())) errs.phone = 'Enter a valid phone number.';
       if (!checks[0].ok || !checks[1].ok) errs.password = 'Use at least 10 characters with letters and numbers.';
       if (form.confirm !== form.password) errs.confirm = 'The passwords don’t match.';
+      if (!form.authorised) errs.authorised = 'Please confirm you are authorised to register this school.';
       if (!form.accept_terms) errs.accept_terms = 'Please accept the Terms of Service and Privacy Policy.';
     }
     setFieldErrors(errs);
@@ -294,6 +334,7 @@ export function SignupPage() {
       const { confirm: _confirm, ...payload } = form;
       const data = await api.post('/public/signup', {
         ...payload,
+        registration_number: form.registration_pending ? '' : form.registration_number,
         heard_about: form.heard_about || undefined,
         student_estimate: form.student_estimate ? Number(form.student_estimate) : undefined,
         country: 'Kenya',
@@ -304,27 +345,28 @@ export function SignupPage() {
       // Send the person back to the step that holds the problem field.
       const fields: Record<string, string> = err.fields || {};
       setFieldErrors(fields);
-      if (['first_name', 'last_name', 'email', 'phone'].some((k) => fields[k]) || /email/i.test(err.message)) setStep(1);
-      else if (['school_name', 'county', 'student_estimate'].some((k) => fields[k])) setStep(2);
+      const stepWith = ([1, 2, 3] as const).find((n) => STEP_FIELDS[n].some((k) => fields[k]));
+      if (stepWith) setStep(stepWith);
+      else if (/email address already/i.test(err.message)) setStep(3);
       setError(err.message);
     } finally {
       setLoading(false);
     }
   };
 
-  const steps = ['About you', 'Your school', 'Secure account'];
+  const steps = ['The school', 'Location & contacts', 'Administrator'];
 
   return (
     <AuthShell
       aside={
         <>
-          <h2 className="font-display text-4xl font-semibold leading-tight">Your school, organised — starting today.</h2>
-          <p className="mt-4 text-lg text-white/70">Set up takes minutes. Here’s what happens after you sign up:</p>
+          <h2 className="font-display text-4xl font-semibold leading-tight">Register your school on {BRAND.name}.</h2>
+          <p className="mt-4 text-lg text-white/70">The account belongs to your school. If the head teacher or administrator changes, the school’s records stay — administration is simply handed over.</p>
           <ol className="mt-8 space-y-5">
             {[
-              ['We build your workspace', 'Terms, subjects and a bell schedule are ready the moment you sign in.'],
-              ['You invite your team', 'Send teachers, the bursar and staff a personal link — each sees only what their role needs.'],
-              ['Parents join automatically', 'Enrol a learner and their parent gets an SMS or email link to the parent portal.'],
+              ['We verify your school', 'We check the registration details you provide — usually within one working day. You can use everything during your trial meanwhile.'],
+              ['You invite your team and board', 'Teachers, the bursar and staff get a personal link. Your Board of Management gets view-only access to the whole school.'],
+              ['Parents join automatically', 'Enrol a learner and their parent gets an SMS link to the parent portal.'],
             ].map(([t, d], i) => (
               <li key={t} className="flex gap-3">
                 <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gold-400 text-sm font-bold text-brand-900">{i + 1}</span>
@@ -347,11 +389,11 @@ export function SignupPage() {
     >
       {config && !config.signup ? (
         <div className="space-y-4">
-          <h1 className="font-display text-3xl font-semibold text-ink">Create your school</h1>
+          <h1 className="font-display text-3xl font-semibold text-ink">Register your school</h1>
           <Notice tone="info">
             {config.preview
-              ? 'This is a live demo preview, so new schools can’t be created here yet. Explore the demo school to see everything the platform does.'
-              : 'Self-service sign-up is closed. Contact us and we’ll set up your school.'}
+              ? 'This is a live demo preview, so new schools can’t be registered here yet. Explore the demo school to see everything the platform does.'
+              : 'Self-service registration is closed. Contact us and we’ll set up your school.'}
           </Notice>
           <Link to="/login?demo=1" className="inline-flex h-12 w-full items-center justify-center rounded-lg bg-brand-700 font-semibold text-white hover:bg-brand-800">
             Explore the live demo
@@ -362,7 +404,7 @@ export function SignupPage() {
         </div>
       ) : (
         <>
-          <ol className="mb-8 grid grid-cols-3 gap-2" aria-label="Sign-up progress">
+          <ol className="mb-8 grid grid-cols-3 gap-2" aria-label="Registration progress">
             {steps.map((label, i) => {
               const n = (i + 1) as 1 | 2 | 3;
               return (
@@ -388,40 +430,53 @@ export function SignupPage() {
 
           {step === 1 && (
             <form onSubmit={next} className="space-y-4" noValidate>
-              <h1 className="font-display text-3xl font-semibold text-ink">Start your free trial</h1>
+              <h1 className="font-display text-3xl font-semibold text-ink">Register your school</h1>
               <p className="text-sm text-muted">
-                Already have an account?{' '}
-                <Link to="/login" className="font-semibold text-brand-700 hover:underline">
-                  Sign in
-                </Link>
+                Start with the school’s official details — exactly as registered. Already registered?{' '}
+                <Link to="/login" className="font-semibold text-brand-700 hover:underline">Sign in</Link>
               </p>
+              <Field label="Official school name" required error={fieldErrors.school_name} hint="As it appears on your registration certificate. Printed on report cards and receipts.">
+                <Input value={form.school_name} onChange={set('school_name')} placeholder="e.g. Hillside Junior Academy" autoFocus autoComplete="organization" />
+              </Field>
               <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="First name" required error={fieldErrors.first_name}>
-                  <Input value={form.first_name} onChange={set('first_name')} autoComplete="given-name" autoFocus />
+                <Field label="Type of school">
+                  <Select value={form.school_type} onChange={set('school_type')}>
+                    {SCHOOL_TYPES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  </Select>
                 </Field>
-                <Field label="Last name" required error={fieldErrors.last_name}>
-                  <Input value={form.last_name} onChange={set('last_name')} autoComplete="family-name" />
+                <Field label="Ownership" required>
+                  <Select value={form.ownership} onChange={set('ownership')}>
+                    {OWNERSHIP.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  </Select>
+                </Field>
+                <Field label="Curriculum">
+                  <Select value={form.curriculum} onChange={set('curriculum')}>
+                    {['CBC', '8-4-4', 'IGCSE', 'IB', 'American', 'Other'].map((c) => <option key={c}>{c}</option>)}
+                  </Select>
+                </Field>
+                <Field label="Number of learners">
+                  <Input type="number" min={1} value={form.student_estimate} onChange={set('student_estimate')} placeholder="approx." />
                 </Field>
               </div>
-              <Field label="Your role at the school">
-                <Select value={form.registrant_role} onChange={set('registrant_role')}>
-                  {REGISTRANT_ROLES.map(([v, l]) => (
-                    <option key={v} value={v}>
-                      {l}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label="Work email" required error={fieldErrors.email} hint="You’ll sign in with this. We’ll send setup tips here.">
-                <Input type="email" value={form.email} onChange={set('email')} autoComplete="email" placeholder="you@yourschool.ac.ke" />
-              </Field>
-              <Field label="Phone number" required error={fieldErrors.phone}>
-                <Input type="tel" value={form.phone} onChange={set('phone')} autoComplete="tel" placeholder="0712 345 678" />
+              <div className="rounded-xl border border-line bg-paper p-4">
+                <p className="mb-3 flex items-center gap-2 text-sm font-semibold text-ink"><ShieldCheck className="h-4 w-4 text-brand-600" /> Registration details (used to verify the school)</p>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="Ministry of Education registration no." required={!form.registration_pending} error={fieldErrors.registration_number}>
+                    <Input value={form.registration_pending ? '' : form.registration_number} onChange={set('registration_number')} disabled={form.registration_pending} placeholder="e.g. MOE/PR/1234/2019" />
+                  </Field>
+                  <Field label="KNEC centre code" hint="If you present candidates for national exams.">
+                    <Input value={form.knec_code} onChange={set('knec_code')} placeholder="optional" />
+                  </Field>
+                </div>
+                <div className="mt-3">
+                  <Checkbox label="Our registration is still in progress" description="You can add the number later from School profile." checked={form.registration_pending} onChange={toggle('registration_pending')} />
+                </div>
+              </div>
+              <Field label="Head teacher / principal" required error={fieldErrors.head_teacher_name}>
+                <Input value={form.head_teacher_name} onChange={set('head_teacher_name')} placeholder="Full name" />
               </Field>
               {error && <Notice tone="error">{error}</Notice>}
-              <Button type="submit" size="lg" className="w-full">
-                Continue
-              </Button>
+              <Button type="submit" size="lg" className="w-full">Continue</Button>
             </form>
           )}
 
@@ -430,46 +485,35 @@ export function SignupPage() {
               <button type="button" onClick={() => setStep(1)} className="inline-flex items-center gap-1.5 text-sm text-muted hover:text-ink">
                 <ArrowLeft className="h-4 w-4" /> Back
               </button>
-              <h1 className="font-display text-3xl font-semibold text-ink">Tell us about your school</h1>
-              <Field label="School name" required error={fieldErrors.school_name} hint="As it should appear on report cards and receipts.">
-                <Input value={form.school_name} onChange={set('school_name')} placeholder="e.g. Hillside Junior Academy" autoFocus autoComplete="organization" />
-              </Field>
+              <h1 className="font-display text-3xl font-semibold text-ink">Where is the school?</h1>
+              <p className="text-sm text-muted">Use the <strong>school’s own</strong> phone and email — not a personal one — so they stay the same when staff change.</p>
               <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="Type of school">
-                  <Select value={form.school_type} onChange={set('school_type')}>
-                    {SCHOOL_TYPES.map(([v, l]) => (
-                      <option key={v} value={v}>
-                        {l}
-                      </option>
-                    ))}
+                <Field label="County" required error={fieldErrors.county}>
+                  <Select value={form.county} onChange={set('county')}>
+                    <option value="">Choose county</option>
+                    {KENYA_COUNTIES.map((c) => <option key={c}>{c}</option>)}
                   </Select>
                 </Field>
-                <Field label="Curriculum">
-                  <Select value={form.curriculum} onChange={set('curriculum')}>
-                    {['CBC', '8-4-4', 'IGCSE', 'IB', 'American', 'Other'].map((c) => (
-                      <option key={c}>{c}</option>
-                    ))}
-                  </Select>
-                </Field>
-                <Field label="County / city">
-                  <Input value={form.county} onChange={set('county')} placeholder="e.g. Nairobi" />
-                </Field>
-                <Field label="Number of learners" error={fieldErrors.student_estimate}>
-                  <Input type="number" min={1} value={form.student_estimate} onChange={set('student_estimate')} placeholder="approx." />
+                <Field label="Sub-county">
+                  <Input value={form.sub_county} onChange={set('sub_county')} placeholder="e.g. Westlands" />
                 </Field>
               </div>
-              <Field label="How did you hear about us?">
-                <Select value={form.heard_about} onChange={set('heard_about')}>
-                  <option value="">Choose one (optional)</option>
-                  {HEARD_ABOUT.map((h) => (
-                    <option key={h}>{h}</option>
-                  ))}
-                </Select>
+              <Field label="Physical address" required error={fieldErrors.physical_address} hint="Road, area and nearest landmark. Add a P.O. Box if you have one.">
+                <Textarea value={form.physical_address} onChange={set('physical_address')} placeholder="e.g. Off Ngong Road, opposite Junction Mall, P.O. Box 12345-00100" />
+              </Field>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="School phone" required error={fieldErrors.official_phone}>
+                  <Input type="tel" value={form.official_phone} onChange={set('official_phone')} placeholder="0712 345 678" />
+                </Field>
+                <Field label="School email" required error={fieldErrors.official_email}>
+                  <Input type="email" value={form.official_email} onChange={set('official_email')} placeholder="info@yourschool.ac.ke" />
+                </Field>
+              </div>
+              <Field label="Website">
+                <Input value={form.website} onChange={set('website')} placeholder="https://yourschool.ac.ke (optional)" />
               </Field>
               {error && <Notice tone="error">{error}</Notice>}
-              <Button type="submit" size="lg" className="w-full">
-                Continue
-              </Button>
+              <Button type="submit" size="lg" className="w-full">Continue</Button>
             </form>
           )}
 
@@ -478,53 +522,69 @@ export function SignupPage() {
               <button type="button" onClick={() => setStep(2)} className="inline-flex items-center gap-1.5 text-sm text-muted hover:text-ink">
                 <ArrowLeft className="h-4 w-4" /> Back
               </button>
-              <h1 className="font-display text-3xl font-semibold text-ink">Secure your account</h1>
-              <p className="text-sm text-muted">
-                You’ll be the administrator for <strong className="text-ink">{form.school_name}</strong>, signing in as <strong className="text-ink">{form.email}</strong>.
-              </p>
-              <Field label="Create a password" required error={fieldErrors.password}>
-                <PasswordInput value={form.password} onChange={set('password')} autoComplete="new-password" autoFocus />
+              <h1 className="font-display text-3xl font-semibold text-ink">Your administrator account</h1>
+              <Notice tone="info">
+                This is <strong>your personal login</strong> to manage {form.school_name || 'the school'}. If you move on, administration can be handed to someone else and the school keeps all its records.
+              </Notice>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="First name" required error={fieldErrors.first_name}>
+                  <Input value={form.first_name} onChange={set('first_name')} autoComplete="given-name" autoFocus />
+                </Field>
+                <Field label="Last name" required error={fieldErrors.last_name}>
+                  <Input value={form.last_name} onChange={set('last_name')} autoComplete="family-name" />
+                </Field>
+                <Field label="Your role at the school">
+                  <Select value={form.registrant_role} onChange={set('registrant_role')}>
+                    {REGISTRANT_ROLES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                  </Select>
+                </Field>
+                <Field label="Your phone" required error={fieldErrors.phone}>
+                  <Input type="tel" value={form.phone} onChange={set('phone')} autoComplete="tel" placeholder="0712 345 678" />
+                </Field>
+              </div>
+              <Field label="Your email (you’ll sign in with this)" required error={fieldErrors.email}>
+                <Input type="email" value={form.email} onChange={set('email')} autoComplete="email" placeholder="you@yourschool.ac.ke" />
               </Field>
-              <ul className="grid gap-1 text-xs">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Create a password" required error={fieldErrors.password}>
+                  <PasswordInput value={form.password} onChange={set('password')} autoComplete="new-password" />
+                </Field>
+                <Field label="Confirm password" required error={fieldErrors.confirm}>
+                  <PasswordInput value={form.confirm} onChange={set('confirm')} autoComplete="new-password" />
+                </Field>
+              </div>
+              <ul className="grid gap-1 text-xs sm:grid-cols-3">
                 {checks.map((c) => (
                   <li key={c.label} className={cx('flex items-center gap-1.5', c.ok ? 'text-brand-700' : 'text-muted')}>
                     {c.ok ? <CheckCircle2 className="h-3.5 w-3.5" /> : <span className="h-3.5 w-3.5 rounded-full border border-slate-300" />} {c.label}
                   </li>
                 ))}
               </ul>
-              <Field label="Confirm password" required error={fieldErrors.confirm}>
-                <PasswordInput value={form.confirm} onChange={set('confirm')} autoComplete="new-password" />
+              <Field label="How did you hear about us?">
+                <Select value={form.heard_about} onChange={set('heard_about')}>
+                  <option value="">Choose one (optional)</option>
+                  {HEARD_ABOUT.map((h) => <option key={h}>{h}</option>)}
+                </Select>
               </Field>
-              <div>
-                <label className="flex items-start gap-2.5 text-sm text-muted">
-                  <input
-                    type="checkbox"
-                    checked={form.accept_terms}
-                    onChange={(e) => {
-                      setForm((f) => ({ ...f, accept_terms: e.target.checked }));
-                      setFieldErrors((errs) => ({ ...errs, accept_terms: '' }));
-                    }}
-                    className="mt-0.5 h-4 w-4 accent-brand-600"
-                  />
-                  <span>
-                    I agree to the{' '}
-                    <Link to="/terms" target="_blank" className="font-semibold text-brand-700 hover:underline">
-                      Terms of Service
-                    </Link>{' '}
-                    and{' '}
-                    <Link to="/privacy" target="_blank" className="font-semibold text-brand-700 hover:underline">
-                      Privacy Policy
-                    </Link>
-                    , and confirm I’m authorised to manage this school’s records.
-                  </span>
-                </label>
-                {fieldErrors.accept_terms && <p className="mt-1 text-xs text-rose-600">{fieldErrors.accept_terms}</p>}
+              <div className="space-y-3 rounded-xl border border-line p-4">
+                <div>
+                  <Checkbox label={`I confirm I am authorised by ${form.school_name || 'the school'} to register it and manage its records.`} checked={form.authorised} onChange={toggle('authorised')} />
+                  {fieldErrors.authorised && <p className="mt-1 text-xs text-rose-600">{fieldErrors.authorised}</p>}
+                </div>
+                <div>
+                  <label className="flex items-start gap-2.5 text-sm text-ink">
+                    <input type="checkbox" checked={form.accept_terms} onChange={(e) => toggle('accept_terms')(e.target.checked)} className="mt-0.5 h-4 w-4 accent-brand-600" />
+                    <span>
+                      I agree to the <Link to="/terms" target="_blank" className="font-semibold text-brand-700 hover:underline">Terms of Service</Link> and{' '}
+                      <Link to="/privacy" target="_blank" className="font-semibold text-brand-700 hover:underline">Privacy Policy</Link>.
+                    </span>
+                  </label>
+                  {fieldErrors.accept_terms && <p className="mt-1 text-xs text-rose-600">{fieldErrors.accept_terms}</p>}
+                </div>
               </div>
               {error && <Notice tone="error">{error}</Notice>}
-              <Button type="submit" size="lg" className="w-full" loading={loading}>
-                Create my school
-              </Button>
-              <p className="text-center text-xs text-muted">Takes about 10 seconds. You can change any of these details later.</p>
+              <Button type="submit" size="lg" className="w-full" loading={loading}>Register school</Button>
+              <p className="text-center text-xs text-muted">Your school is verified within about one working day. You can start setting up straight away.</p>
             </form>
           )}
         </>

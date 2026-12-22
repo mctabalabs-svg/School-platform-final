@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { CalendarCheck, KeyRound, Plus, Save, Send, ShieldCheck, Trash2 } from 'lucide-react';
 import { InviteShare } from '../InviteShare';
 import { InviteTeamModal } from './People';
@@ -19,7 +19,7 @@ export default function Settings() {
       <PageHeader title="Settings" description="School profile, calendar, grading, users and preferences." />
       <Tabs
         tabs={[
-          { id: 'profile', label: 'School profile' },
+          { id: 'profile', label: 'Branding' },
           { id: 'academic', label: 'Academic calendar' },
           { id: 'grading', label: 'Grading' },
           { id: 'users', label: 'Users & access' },
@@ -70,26 +70,26 @@ function useSettingsForm(keys: string[]) {
 }
 
 function ProfileSettings() {
-  const s = useSettingsForm(['school_name', 'motto', 'phone', 'email', 'website', 'address', 'logo_url', 'curriculum', 'country', 'currency', 'timezone']);
+  const s = useSettingsForm(['motto', 'logo_url', 'country', 'currency', 'timezone']);
   if (!s.data) return <Loading />;
   return (
     <form onSubmit={s.save} className="grid gap-6 xl:grid-cols-[1fr_320px]">
-      <Card>
-        <CardHeader title="School details" description="Shown on report cards, receipts, statements and your admissions page." />
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="School name" required className="sm:col-span-2"><Input {...s.bind('school_name')} required /></Field>
-          <Field label="Motto" className="sm:col-span-2"><Input {...s.bind('motto')} /></Field>
-          <Field label="Phone"><Input type="tel" {...s.bind('phone')} /></Field>
-          <Field label="Email"><Input type="email" {...s.bind('email')} /></Field>
-          <Field label="Website"><Input {...s.bind('website')} placeholder="https://" /></Field>
-          <Field label="Curriculum"><Select {...s.bind('curriculum')}>{['CBC', '8-4-4', 'IGCSE', 'IB', 'American', 'Other'].map((c) => <option key={c}>{c}</option>)}</Select></Field>
-          <Field label="Postal / physical address" className="sm:col-span-2"><Textarea {...s.bind('address')} /></Field>
-          <Field label="Country"><Input {...s.bind('country')} /></Field>
-          <Field label="Currency"><Select {...s.bind('currency')}>{['KES', 'UGX', 'TZS', 'RWF', 'NGN', 'GHS', 'ZAR', 'USD', 'GBP', 'EUR'].map((c) => <option key={c}>{c}</option>)}</Select></Field>
-        </div>
-        {s.error && <Notice tone="error" className="mt-4">{s.error}</Notice>}
-        <div className="mt-5 flex justify-end"><Button type="submit" loading={s.saving} icon={<Save className="h-4 w-4" />}>Save changes</Button></div>
-      </Card>
+      <div className="space-y-6">
+        <Notice tone="info">
+          The school’s official details — name, registration number, location and the school’s phone and email — are kept on the{' '}
+          <Link to="/app/school" className="font-semibold underline">School profile</Link>, where they’re used for verification and printed on report cards and receipts.
+        </Notice>
+        <Card>
+          <CardHeader title="Branding & region" description="How the school appears across the platform." />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Motto" className="sm:col-span-2"><Input {...s.bind('motto')} /></Field>
+            <Field label="Country"><Input {...s.bind('country')} /></Field>
+            <Field label="Currency"><Select {...s.bind('currency')}>{['KES', 'UGX', 'TZS', 'RWF', 'NGN', 'GHS', 'ZAR', 'USD', 'GBP', 'EUR'].map((c) => <option key={c}>{c}</option>)}</Select></Field>
+          </div>
+          {s.error && <Notice tone="error" className="mt-4">{s.error}</Notice>}
+          <div className="mt-5 flex justify-end"><Button type="submit" loading={s.saving} icon={<Save className="h-4 w-4" />}>Save changes</Button></div>
+        </Card>
+      </div>
       <Card className="h-fit">
         <CardHeader title="Logo" />
         <div className="flex h-32 items-center justify-center rounded-xl border border-dashed border-line bg-paper">
@@ -264,7 +264,7 @@ function GradingScale() {
   );
 }
 
-const ASSIGNABLE: Role[] = ['admin', 'principal', 'deputy_principal', 'teacher', 'accountant', 'librarian', 'nurse', 'staff', 'parent', 'student'];
+const ASSIGNABLE: Role[] = ['admin', 'principal', 'deputy_principal', 'teacher', 'accountant', 'board', 'librarian', 'nurse', 'staff', 'parent', 'student'];
 
 function Users() {
   const { user } = useAuth();

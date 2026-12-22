@@ -134,22 +134,45 @@ check('payments can be reversed with a reason', reverse.status === 200, reverse.
 
 console.log('\nSelf-serve signup & tenant isolation');
 const signupEmail = `head-${unique}@newschool.test`;
+const schoolDetails = {
+  ownership: 'private',
+  registration_number: `MOE/PR/${unique}`,
+  knec_code: '20400111',
+  head_teacher_name: 'Mary Wanjiku',
+  county: 'Nairobi',
+  sub_county: 'Westlands',
+  physical_address: 'Waiyaki Way, opposite Sarit Centre',
+  official_email: `info-${unique}@hillside.test`,
+  official_phone: '0720 000 999',
+};
 const signup = await call('POST', '/public/signup', {
   body: {
     school_name: `Hillside Junior ${unique}`,
+    ...schoolDetails,
     first_name: 'Mary',
     last_name: 'Wanjiku',
     email: signupEmail,
     phone: '+254 711 000 111',
     password: 'Hillside-2026',
     accept_terms: true,
+    authorised: true,
     curriculum: 'CBC',
   },
 });
-check('a new school can sign up', signup.status === 201 && signup.data.token, signup.data);
+check('a new school can register with its official details', signup.status === 201 && signup.data.token, signup.data);
 const hill = signup.data?.token;
 const slug = signup.data?.school?.slug;
-check('duplicate signup email is rejected', (await call('POST', '/public/signup', { body: { school_name: 'Dup', first_name: 'A', last_name: 'B', email: signupEmail, phone: '+254 711 000 112', password: 'Hillside-2026', accept_terms: true } })).status === 409);
+check('duplicate signup email is rejected', (await call('POST', '/public/signup', { body: { school_name: 'Dup', ...schoolDetails, first_name: 'A', last_name: 'B', email: signupEmail, phone: '+254 711 000 112', password: 'Hillside-2026', accept_terms: true, authorised: true } })).status === 409);
+const noReg = await call('POST', '/public/signup', {
+  body: { school_name: 'No Reg School', ...schoolDetails, registration_number: '', first_name: 'A', last_name: 'B', email: `noreg-${unique}@t.test`, phone: '0711 222 333', password: 'Hillside-2026', accept_terms: true, authorised: true },
+});
+check('registration number is required unless marked in progress', noReg.status === 400 && noReg.data?.details?.fields?.registration_number, noReg.data);
+const profile0 = await call('GET', '/school/profile', { token: hill });
+check('school profile holds the official details', profile0.data?.school?.registration_number === schoolDetails.registration_number && profile0.data?.school?.official_phone === schoolDetails.official_phone, profile0.data?.school);
+check('a self-registered school starts unverified', profile0.data?.school?.verification_status === 'pending');
+const settings0 = await call('GET', '/settings', { token: hill });
+check('report cards use the school’s email, not the administrator’s', settings0.data?.settings?.email === schoolDetails.official_email, settings0.data?.settings?.email);
+check('bulk messaging is locked until verified', (await call('POST', '/messages', { token: hill, body: { channel: 'sms', audience: 'staff', body: 'Hello' } })).status === 403);
 const hillStudents = await call('GET', '/students', { token: hill });
 check('new school starts with no students', hillStudents.data?.total === 0, hillStudents.data);
 const hillTerms = await call('GET', '/academic-years', { token: hill });
@@ -176,9 +199,26 @@ check('demo school gets 404 for the new school student id', demoById.status === 
 const relogin = await call('POST', '/auth/login', { body: { email: signupEmail, password: 'Hillside-2026' } });
 check('new school admin can sign in', Boolean(relogin.data?.token));
 
-console.log('\nPublic admissions');
+console.log('\nVerification & public admissions');
 const school = await call('GET', `/public/schools/${slug}`);
 check('public school page resolves by slug', school.data?.school?.name?.startsWith('Hillside'), school.data);
+check('unverified school does not take online applications', school.data?.school?.admissions_open === false);
+const earlyApply = await call('POST', `/public/schools/${slug}/applications`, {
+  body: { first_name: 'Early', last_name: 'Bird', applying_for: 'Grade 1', guardian_name: 'A B', guardian_phone: '+254 700 111 222' },
+});
+check('applications are refused before verification', earlyApply.status === 400, earlyApply.data);
+const owner = process.env.PLATFORM_ADMIN_EMAIL ? await login(process.env.PLATFORM_ADMIN_EMAIL, process.env.PLATFORM_ADMIN_PASSWORD) : null;
+if (owner) {
+  const hillRow = (await call('GET', '/platform/schools', { token: owner })).data?.schools?.find((s) => s.slug === slug);
+  const review = await call('GET', `/platform/schools/${hillRow?.id}`, { token: owner });
+  check('platform can review the school’s full details', review.data?.school?.registration_number === schoolDetails.registration_number && review.data?.leadership?.length >= 1, review.data);
+  check('rejecting requires a note', (await call('PATCH', `/platform/schools/${hillRow?.id}`, { token: owner, body: { verification_status: 'rejected' } })).status === 400);
+  const verify = await call('PATCH', `/platform/schools/${hillRow?.id}`, { token: owner, body: { verification_status: 'verified' } });
+  check('platform verifies the school', verify.status === 200, verify.data);
+  check('verified school shows as verified', (await call('GET', '/school/profile', { token: hill })).data?.school?.verification_status === 'verified');
+} else {
+  console.log('  (verification skipped: set PLATFORM_ADMIN_EMAIL and PLATFORM_ADMIN_PASSWORD)');
+}
 const apply = await call('POST', `/public/schools/${slug}/applications`, {
   body: { first_name: 'Neema', last_name: 'Achieng', applying_for: 'Grade 1', guardian_name: 'Ann Achieng', guardian_phone: '+254 700 999 888' },
 });
@@ -267,6 +307,28 @@ const forgotKnown = await call('POST', '/public/forgot-password', { body: { iden
 const forgotUnknown = await call('POST', '/public/forgot-password', { body: { identifier: `nobody-${unique}@nowhere.test` } });
 check('forgot-password does not reveal whether an account exists', forgotKnown.data?.message === forgotUnknown.data?.message, { forgotKnown: forgotKnown.data, forgotUnknown: forgotUnknown.data });
 check('invalid links are rejected', (await call('GET', '/public/invitations/not-a-real-token-1234567890')).status === 404);
+
+console.log('\nBoard of Management');
+const board = await login('board@greenfield.edu', 'Board@2026!');
+check('board member can see the school profile', (await call('GET', '/school/profile', { token: board })).data?.school?.registration_number?.length > 0);
+check('board member can see learners', (await call('GET', '/students?limit=5', { token: board })).data?.total > 100);
+check('board member can see finance', (await call('GET', '/finance/summary', { token: board })).status === 200);
+check('board member can see the audit trail', (await call('GET', '/audit-logs?limit=5', { token: board })).status === 200);
+check('board member cannot enrol learners', (await call('POST', '/students', { token: board, body: { first_name: 'X', last_name: 'Y' } })).status === 403);
+check('board member cannot record payments', (await call('POST', '/payments', { token: board, body: { student_id: 's-1', amount: 100, method: 'cash' } })).status === 403);
+check('board member cannot change settings', (await call('PUT', '/settings', { token: board, body: { motto: 'Hacked' } })).status === 403);
+check('board member can update their own profile', (await call('PATCH', '/auth/me', { token: board, body: { first_name: 'Margaret' } })).status === 200);
+
+console.log('\nHanding over administration');
+const jamesId = (await call('GET', '/users', { token: hill })).data?.users?.find((u) => u.email === teacherEmail)?.id;
+check('a pending person cannot take over', (await call('POST', '/school/handover', { token: hill, body: { user_id: (await call('GET', '/users', { token: hill })).data.users.find((u) => u.status === 'pending')?.id || 'none', my_new_role: 'principal' } })).status >= 400);
+const handover = await call('POST', '/school/handover', { token: hill, body: { user_id: jamesId, my_new_role: 'principal' } });
+check('admin hands over administration', handover.status === 200 && handover.data.new_admin, handover.data);
+check('the previous admin loses admin powers immediately', (await call('POST', '/school/handover', { token: hill, body: { user_id: jamesId, my_new_role: 'admin' } })).status === 403);
+const james = await login(teacherEmail, 'New-Kariuki-2027');
+const jamesProfile = await call('GET', '/school/profile', { token: james });
+check('the new administrator can manage the school', jamesProfile.data?.can_handover === true, jamesProfile.data);
+check('the school record is unchanged by the handover', jamesProfile.data?.school?.registration_number === schoolDetails.registration_number);
 
 console.log('\nPlatform console');
 if (process.env.PLATFORM_ADMIN_EMAIL && process.env.PLATFORM_ADMIN_PASSWORD) {

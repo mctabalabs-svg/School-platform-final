@@ -102,6 +102,16 @@ export function AppShell({ children }: { children: ReactNode }) {
         <ProfileMenu onSignOut={signOut} />
       </header>
 
+      {can(user, 'owners') && school?.verification_status && school.verification_status !== 'verified' && (
+        <div className={cx('no-print border-b px-4 py-2 text-center text-xs font-medium sm:px-6', school.verification_status === 'rejected' ? 'border-rose-200 bg-rose-50 text-rose-700' : 'border-sky-200 bg-sky-50 text-sky-800')}>
+          {school.verification_status === 'rejected'
+            ? `We couldn’t verify your school yet${school.verification_notes ? `: ${school.verification_notes}` : '.'} `
+            : 'We’re verifying your school’s registration details — usually within one working day. Online admissions and bulk SMS unlock once verified. '}
+          <Link to="/app/school" className="font-semibold underline">
+            {school.verification_status === 'rejected' ? 'Update school details' : 'View school profile'}
+          </Link>
+        </div>
+      )}
       {config?.preview && (
         <div className="no-print border-b border-gold-200 bg-gold-50 px-4 py-2 text-center text-xs font-medium text-gold-600 sm:px-6">
           Demo preview: you’re exploring sample data. Changes may reset when the server restarts.
