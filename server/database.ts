@@ -3,16 +3,33 @@ import { PGlite } from '@electric-sql/pglite';
 import { Pool, PoolClient } from 'pg';
 import { NextFunction, Request, Response } from 'express';
 
-type QueryResult = { rows: any[]; rowCount?: number | null };
-type Queryable = {
-  query: <T = any>(sql: string, params?: any[]) => Promise<QueryResult & { rows: T[] }>;
-};
-type RequestDatabaseContext = { client: PoolClient; schema: string; inTransaction?: boolean };
+/**
+ * Database access layer.
+ *
+ * - Production / Docker: a PostgreSQL pool (DATABASE_URL). Each authenticated request
+ *   checks out one connection and pins `search_path` to the caller's school schema.
+ * - Local development: an embedded PGlite instance. PGlite is a single connection, so
+ *   API requests are serialised through a mutex; each request still gets its own
+ *   `search_path`, which means multi-school tenancy works locally exactly as in production.
+ */
 
-const requestDatabaseContext = new AsyncLocalStorage<RequestDatabaseContext>();
+type QueryResult<T = any> = { rows: T[]; rowCount?: number | null };
+export type Queryable = {
+  query: <T = any>(sql: string, params?: any[]) => Promise<QueryResult<T>>;
+};
+
+type Context = {
+  client: PoolClient | null; // null in PGlite mode
+  schema: string;
+  txDepth: number;
+};
+
+const contextStore = new AsyncLocalStorage<Context>();
+
 if (process.env.NODE_ENV === 'production' && !process.env.DATABASE_URL) {
   throw new Error('DATABASE_URL must be configured in production.');
 }
+
 const pool = process.env.DATABASE_URL
   ? new Pool({
       connectionString: process.env.DATABASE_URL,
@@ -21,157 +38,239 @@ const pool = process.env.DATABASE_URL
       idleTimeoutMillis: 30_000,
     })
   : null;
-const localDatabase = pool ? null : new PGlite();
-let transactionId = 0;
 
-function quoteSchema(schema: string) {
+const localDatabase = pool ? null : new PGlite(process.env.PGLITE_DATA_DIR || undefined);
+
+export const isExternalDatabaseEnabled = Boolean(pool);
+
+/* ------------------------------------------------------------------ */
+/* PGlite request mutex                                                 */
+/* ------------------------------------------------------------------ */
+
+let lockChain: Promise<void> = Promise.resolve();
+function acquireLocalLock(): Promise<() => void> {
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => (release = resolve));
+  const previous = lockChain;
+  lockChain = previous.then(() => next);
+  return previous.then(() => {
+    let released = false;
+    return () => {
+      if (!released) {
+        released = true;
+        release();
+      }
+    };
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Schema names                                                         */
+/* ------------------------------------------------------------------ */
+
+export function assertSchemaName(schema: string) {
   if (!/^public$|^school_[a-f0-9]{32}$/.test(schema)) {
     throw new Error('Invalid database schema name.');
   }
   return `"${schema}"`;
 }
 
-export const isExternalDatabaseEnabled = Boolean(pool);
+/* ------------------------------------------------------------------ */
+/* Query + transactions                                                 */
+/* ------------------------------------------------------------------ */
+
+let savepointCounter = 0;
+
+async function rawQuery<T = any>(sql: string, params?: any[]): Promise<QueryResult<T>> {
+  const ctx = contextStore.getStore();
+  if (!pool) {
+    return localDatabase!.query<T>(sql, params) as Promise<QueryResult<T>>;
+  }
+  if (ctx?.client) return ctx.client.query(sql, params) as any;
+  return pool.query(sql, params) as any;
+}
 
 export const database = {
-  async query<T = any>(sql: string, params?: any[]): Promise<QueryResult & { rows: T[] }> {
-    if (!pool) {
-      return localDatabase!.query<T>(sql, params) as Promise<QueryResult & { rows: T[] }>;
-    }
+  query: rawQuery,
 
-    const context = requestDatabaseContext.getStore();
-    return (context ? context.client.query(sql, params) : pool.query(sql, params)) as Promise<
-      QueryResult & { rows: T[] }
-    >;
-  },
-
+  /**
+   * Runs the callback in a transaction. Nested calls use savepoints.
+   * Outside a request context (startup tasks) a dedicated connection is used.
+   */
   async transaction<T>(callback: (tx: Queryable) => Promise<T>): Promise<T> {
-    if (!pool) {
-      return localDatabase!.transaction(callback as any) as Promise<T>;
+    const ctx = contextStore.getStore();
+
+    if (pool && !ctx?.client) {
+      const client = await pool.connect();
+      try {
+        return await contextStore.run({ client, schema: 'public', txDepth: 0 }, () =>
+          database.transaction(callback)
+        );
+      } finally {
+        client.release();
+      }
     }
 
-    const context = requestDatabaseContext.getStore();
-    const client = context?.client ?? (await pool.connect());
-    const savepoint = `school_platform_sp_${++transactionId}`;
-    const needsSavepoint = Boolean(context?.inTransaction);
-
-    try {
-      if (needsSavepoint) {
-        await client.query(`SAVEPOINT ${savepoint}`);
-      } else {
-        await client.query('BEGIN');
-        if (!context) await client.query('SET LOCAL search_path TO "public"');
-        else context.inTransaction = true;
+    const active: Context = ctx ?? { client: null, schema: 'public', txDepth: 0 };
+    const run = async () => {
+      const nested = active.txDepth > 0;
+      const savepoint = `sp_${++savepointCounter}`;
+      await rawQuery(nested ? `SAVEPOINT ${savepoint}` : 'BEGIN');
+      active.txDepth += 1;
+      try {
+        const result = await callback({ query: rawQuery });
+        await rawQuery(nested ? `RELEASE SAVEPOINT ${savepoint}` : 'COMMIT');
+        return result;
+      } catch (error) {
+        await rawQuery(nested ? `ROLLBACK TO SAVEPOINT ${savepoint}` : 'ROLLBACK').catch(() => undefined);
+        throw error;
+      } finally {
+        active.txDepth -= 1;
       }
-
-      const result = await requestDatabaseContext.run(
-        context ?? { client, schema: 'public' },
-        () => callback({ query: (sql, params) => client.query(sql, params) })
-      );
-
-      if (needsSavepoint) {
-        await client.query(`RELEASE SAVEPOINT ${savepoint}`);
-      } else {
-        await client.query('COMMIT');
-      }
-      return result;
-    } catch (error) {
-      if (needsSavepoint) {
-        await client.query(`ROLLBACK TO SAVEPOINT ${savepoint}`).catch(() => undefined);
-        await client.query(`RELEASE SAVEPOINT ${savepoint}`).catch(() => undefined);
-      } else {
-        await client.query('ROLLBACK').catch(() => undefined);
-      }
-      throw error;
-    } finally {
-      if (!needsSavepoint && context) context.inTransaction = false;
-      if (!context) client.release();
-    }
+    };
+    return ctx ? run() : contextStore.run(active, run);
   },
 };
 
+/**
+ * Runs `callback` with `search_path` pointed at `schema`, restoring the previous schema
+ * afterwards. Works inside or outside a request.
+ */
 export async function withDatabaseSchema<T>(schema: string, callback: () => Promise<T>): Promise<T> {
-  if (!pool) {
-    if (schema !== 'public') throw new Error('Multi-school provisioning requires DATABASE_URL.');
-    return callback();
+  const quoted = assertSchemaName(schema);
+  const ctx = contextStore.getStore();
+
+  // Reuse the current connection only if one is pinned (pg) or we are on PGlite.
+  if (ctx && (ctx.client || !pool)) {
+    const previous = ctx.schema;
+    await rawQuery(`SET search_path TO ${quoted}`);
+    try {
+      return await contextStore.run({ ...ctx, schema }, callback);
+    } finally {
+      await rawQuery(`SET search_path TO ${assertSchemaName(previous)}`);
+    }
   }
 
-  const quotedSchema = quoteSchema(schema);
-  const context = requestDatabaseContext.getStore();
-  if (context) {
-    await context.client.query(`SET search_path TO ${quotedSchema}`);
-    try {
-      return await requestDatabaseContext.run(
-        { client: context.client, schema, inTransaction: context.inTransaction },
-        callback
-      );
-    } finally {
-      await context.client.query(`SET search_path TO ${quoteSchema(context.schema)}`);
-    }
+  if (!pool) {
+    // Startup path in PGlite mode: no concurrent requests exist yet.
+    return contextStore.run({ client: null, schema: 'public', txDepth: 0 }, () =>
+      withDatabaseSchema(schema, callback)
+    );
   }
 
   const client = await pool.connect();
   try {
-    await client.query(`SET search_path TO ${quotedSchema}`);
-    return await requestDatabaseContext.run({ client, schema }, callback);
+    await client.query(`SET search_path TO ${quoted}`);
+    return await contextStore.run({ client, schema, txDepth: 0 }, callback);
   } finally {
-    await client.query('ROLLBACK').catch(() => undefined);
     await client.query('RESET search_path').catch(() => undefined);
     client.release();
   }
 }
 
-export function schoolDatabaseScope(req: Request, res: Response, next: NextFunction) {
-  if (!pool) return next();
+/* ------------------------------------------------------------------ */
+/* Express middleware                                                   */
+/* ------------------------------------------------------------------ */
 
-  const user = (req as Request & { user?: { role?: string; school_id?: string } }).user;
-  if (!user?.school_id) {
-    return res.status(401).json({ error: 'An authenticated school session is required.' });
+/**
+ * Attaches a database context to every API request. In PGlite mode this also takes the
+ * global lock so requests cannot interleave `search_path` changes.
+ */
+export function requestDatabaseContext(_req: Request, res: Response, next: NextFunction) {
+  if (pool) {
+    // Unauthenticated routes use the pool with the default (public) search_path.
+    // Authenticated routes get a pinned client from `tenantScope`.
+    return contextStore.run({ client: null, schema: 'public', txDepth: 0 }, next);
   }
 
-  if (user.role === 'platform_admin' || user.school_id === 'SCH-KEN-2026-001') {
-    return withRequestSchema('public', req, res, next);
-  }
-
-  pool
-    .query<{ schema_name: string; status: string }>(
-      'SELECT schema_name, status FROM schools WHERE id = $1 LIMIT 1;',
-      [user.school_id]
-    )
-    .then(({ rows }) => {
-      const school = rows[0];
-      if (!school || school.status !== 'active') {
-        return res.status(403).json({ error: 'School workspace is unavailable.' });
-      }
-      return withRequestSchema(school.schema_name, req, res, next);
+  acquireLocalLock()
+    .then(async (release) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(safety);
+        localDatabase!
+          .query('ROLLBACK')
+          .catch(() => undefined)
+          .then(() => localDatabase!.query('SET search_path TO "public"'))
+          .catch(() => undefined)
+          .finally(release);
+      };
+      // Never let a stuck request hold the embedded database forever.
+      const safety = setTimeout(finish, 60_000);
+      res.once('finish', finish);
+      res.once('close', finish);
+      await localDatabase!.query('SET search_path TO "public"');
+      contextStore.run({ client: null, schema: 'public', txDepth: 0 }, next);
     })
     .catch(next);
 }
 
-function withRequestSchema(schema: string, req: Request, res: Response, next: NextFunction) {
-  const quotedSchema = quoteSchema(schema);
-  pool!.connect().then((client) => {
-    client
-      .query(`SET search_path TO ${quotedSchema}`)
-      .then(() => {
-        let cleanedUp = false;
-        const cleanup = () => {
-          if (cleanedUp) return;
-          cleanedUp = true;
-          void client
-            .query('ROLLBACK')
-            .catch(() => undefined)
-            .then(() => client.query('RESET search_path').catch(() => undefined))
-            .then(() => client.release())
-            .catch((error) => client.release(error));
-        };
-        res.once('finish', cleanup);
-        res.once('close', cleanup);
-        requestDatabaseContext.run({ client, schema }, next);
-      })
-      .catch((error) => {
-        client.release(error);
-        next(error);
-      });
-  }).catch(next);
+type SchoolLookup = { schema_name: string; status: string };
+
+/**
+ * Pins the request to the authenticated user's school schema.
+ * Must run after authentication middleware.
+ */
+export function tenantScope(req: Request, res: Response, next: NextFunction) {
+  const user = (req as Request & { user?: { role?: string; school_id?: string } }).user;
+  if (!user?.school_id) {
+    return res.status(401).json({ error: 'An authenticated school session is required.' });
+  }
+  if (user.role === 'platform_admin') return next();
+
+  rawQuery<SchoolLookup>('SELECT schema_name, status FROM public.schools WHERE id = $1 LIMIT 1;', [user.school_id])
+    .then(({ rows }) => {
+      const school = rows[0];
+      if (!school) return res.status(403).json({ error: 'School workspace not found.' });
+      if (school.status === 'suspended') {
+        return res.status(403).json({ error: 'This school workspace is suspended. Contact support.' });
+      }
+      return pinSchema(school.schema_name, res, next);
+    })
+    .catch(next);
+}
+
+function pinSchema(schema: string, res: Response, next: NextFunction) {
+  const quoted = assertSchemaName(schema);
+
+  if (!pool) {
+    rawQuery(`SET search_path TO ${quoted}`)
+      .then(() => contextStore.run({ client: null, schema, txDepth: 0 }, next))
+      .catch(next);
+    return;
+  }
+
+  pool
+    .connect()
+    .then((client) => {
+      client
+        .query(`SET search_path TO ${quoted}`)
+        .then(() => {
+          let cleaned = false;
+          const cleanup = () => {
+            if (cleaned) return;
+            cleaned = true;
+            void client
+              .query('ROLLBACK')
+              .catch(() => undefined)
+              .then(() => client.query('RESET search_path').catch(() => undefined))
+              .then(() => client.release())
+              .catch((error) => client.release(error));
+          };
+          res.once('finish', cleanup);
+          res.once('close', cleanup);
+          contextStore.run({ client, schema, txDepth: 0 }, next);
+        })
+        .catch((error) => {
+          client.release(error);
+          next(error);
+        });
+    })
+    .catch(next);
+}
+
+export function currentSchema() {
+  return contextStore.getStore()?.schema ?? 'public';
 }

@@ -1,45 +1,81 @@
-# School Platform
+# Schoolhouse — school management platform
 
-The application is an Express API with a Vite/React dashboard. Local development uses PGlite; when `DATABASE_URL` is set, the server uses a persistent PostgreSQL connection pool. Existing Greenfield seed records remain in the default `public` schema. Provisioned schools receive separate PostgreSQL schemas.
+A multi-tenant school management platform for running a whole school: admissions, learner records, staff, classes, timetables, attendance, gradebook and CBC report cards, fees with M-Pesa, communication, calendar, library, transport, boarding, discipline and health. It also includes a parent and student portal.
 
-## Local development
+Every school gets its own isolated PostgreSQL schema. Schools can sign up themselves from the marketing site, or the platform owner can provision them.
 
-1. Copy `.env.example` to `.env`.
-2. Set a random `JWT_SECRET` (at least 32 characters is recommended in every environment).
-3. Run `npm install`, then `npm run dev`.
+---
 
-Without `DATABASE_URL`, the server runs in single-school PGlite development mode. School provisioning is deliberately unavailable in this mode.
+## Quick start (development)
 
-## Docker deployment
+```bash
+npm install
+npm run dev            # http://localhost:3000
+```
 
-1. Copy `.env.example` to `.env` and replace the example values. Use a unique PostgreSQL password made from URL-safe characters (letters, numbers, `_`, or `-`), a private `JWT_SECRET` of at least 32 characters, and a platform-admin password of 16–72 UTF-8 bytes.
-2. Start the app and PostgreSQL with `docker compose up --build -d`.
-3. Open `http://localhost:3000`. To follow startup logs, run `docker compose logs -f app`; to stop the services, run `docker compose down`.
+No `.env` file or database is needed for development. The app runs on an embedded PGlite database and seeds a demo school called **Greenfield Academy**: Grades 7–9 in East/West streams, about 150 learners, staff, a timetable, fees, attendance and results.
 
-Compose waits for PostgreSQL to become healthy before starting the app. Database data is stored in the `postgres_data` named volume and survives container restarts and `docker compose down`. To intentionally remove that data, run `docker compose down --volumes`. The app bootstraps the platform administrator and initializes the Greenfield seed data on first startup; subsequent startups do not rotate an existing administrator's password. Remove `PLATFORM_ADMIN_PASSWORD` from `.env` after confirming the first startup if your workflow permits it.
+Open `/login?demo=1` and pick a role, or sign in with:
 
-The app container listens on port 3000. Change `APP_PORT` in `.env` to select a different host port. For an external PostgreSQL deployment, set `DATABASE_URL` to a TLS-enabled connection string and provide the required secrets through the deployment environment.
+| Role | Email | Password |
+| --- | --- | --- |
+| School admin | admin@greenfield.edu | Admin@2026! |
+| Principal | principal@greenfield.edu | Admin@2026! |
+| Teacher | e.vance@greenfield.edu | Teacher@2026! |
+| Bursar | bursar@greenfield.edu | Finance@2026! |
+| Parent (2 children) | carlos.martinez@gmail.com | Parent@2026! |
+| Student | s.martinez@greenfield.edu | Student@2026! |
 
-## Multi-school readiness
+To use the platform-owner console at `/platform`, set `PLATFORM_ADMIN_EMAIL` and `PLATFORM_ADMIN_PASSWORD` (copy `.env.example` to `.env`).
 
-School provisioning requires a persistent PostgreSQL `DATABASE_URL` and is restricted to the environment-bootstrapped platform administrator. Each provisioned school gets an empty, isolated PostgreSQL schema and an active first school-admin account. That administrator can sign in with the email and password entered during provisioning.
+Embedded data resets on restart unless you set `PGLITE_DATA_DIR`.
 
-Non-Greenfield school admins currently land on a school-specific, read-only setup page. Greenfield's dashboard data modules are deliberately hidden for those accounts because not all screens and integrations have been migrated to tenant-specific records. Do not enable those modules for additional schools until each data surface and webhook has been migrated and verified with isolation tests. No Greenfield student, teacher, attendance, assessment, or fee rows are copied into new school schemas.
+## Production (Docker)
 
-The external PostgreSQL startup seeds the existing Greenfield demo fixtures. It does not import unseeded edits from a prior local PGlite database; plan and verify a separate export/import before switching an installation whose Greenfield database contains real changes.
+1. `cp .env.example .env`. Set `JWT_SECRET` (32+ characters), `POSTGRES_PASSWORD`, `PLATFORM_ADMIN_*` and `APP_URL`.
+2. `docker compose up --build -d`, then open `http://localhost:3000`.
 
-## Authentication notes
+The demo school is **off** in production unless you set `DEMO_SCHOOL=true`. If you run behind a reverse proxy, set `TRUST_PROXY=true` so rate limiting sees real client IPs.
 
-- Production API routes require a valid JWT. Missing, malformed, expired, or invalid tokens receive `401`; the demo role fallback is limited to non-production.
-- Sign-in attempts are limited to 8 per IP address per 15 minutes. The limiter is in-memory and resets when the server restarts; use a shared rate-limit store if deploying multiple app instances.
-- User sessions are checked against the profile endpoint when the app loads. Access tokens expire after one hour, inactive accounts cannot restore a session, and saved client-side profile data is not trusted.
-- Login errors do not reveal whether an email address exists. Demo credentials and the role simulator are only displayed in development builds.
-- `POST /api/auth/login` authenticates Greenfield users, the environment-bootstrapped platform administrator, and active school-admin accounts provisioned by the platform administrator. A school-admin token is scoped to the school's isolated schema; non-Greenfield accounts currently have access to the safe setup page only.
-- `GET /api/platform/schools` and `POST /api/platform/schools` require the platform-admin JWT. The create request expects `name`, `adminFirstName`, `adminLastName`, `adminEmail`, and `adminPassword`.
-- Health check: `GET /api/health`.
+### Integrations
+
+- **M-Pesa (Daraja STK push):** set `MPESA_CONSUMER_KEY`, `MPESA_CONSUMER_SECRET`, `MPESA_SHORTCODE`, `MPESA_PASSKEY` and `MPESA_ENVIRONMENT`. Safaricom calls back to `APP_URL/api/payments/mpesa/callback`, which must be reachable over HTTPS. Without keys, payments run in a clearly labelled test mode (development only). With keys, failures are reported and never faked.
+- **SMS (Africa's Talking):** set `AT_USERNAME`, `AT_API_KEY` and optionally `AT_SENDER_ID`. Without them, messages are kept in the outbox as *queued*.
+
+## What's included
+
+| Area | Highlights |
+| --- | --- |
+| **Marketing & onboarding** | Landing page, pricing, FAQ, walkthrough requests, two-step school sign-up with a 30-day trial, and a setup checklist on the dashboard. |
+| **Admissions** | A public application page per school (`/apply/<school>`), a review pipeline (submitted → reviewing → interview → accepted), and one-click enrolment that creates the learner and guardian. |
+| **Learners** | Full profiles (UPI/NEMIS, medical, boarding, transport), guardians with sibling linking, CSV import, promotion and graduation, CSV export. |
+| **Staff & access** | Staff register (TSC numbers, contracts, salary visible to finance only) and logins with roles: admin, principal, deputy, teacher, bursar, librarian, nurse, staff. Temporary passwords must be changed at first sign-in. |
+| **Academics** | Academic years and terms, classes and streams (bulk creation), subjects, teacher–subject assignments, a timetable with teacher and room clash detection, and an editable bell schedule. |
+| **Attendance** | One-tap class registers (present/late/absent/excused), a school-wide register-completion view, and trends. |
+| **Assessment** | Weighted assessments, numeric or CBC (EE/ME/AE/BE) grading, a configurable grading scale, printable report cards with class position and comments, class broadsheets, and homework submission. |
+| **Finance** | Fee structures, bulk termly billing (never double-bills), one-off invoices and discounts, receipts for cash/bank/cheque/M-Pesa, duplicate-reference protection, reversals with reasons, statements, defaulters with SMS reminders, expenses, and a collections dashboard. |
+| **Parent & student portal** | Children's balances, M-Pesa payments, statements, report cards, attendance, homework, timetable, announcements and calendar. |
+| **School life** | Announcements by audience, bulk SMS/email, calendar, library loans with fines, transport routes, dormitories, discipline and clinic records. |
+| **Platform console** | All schools with usage, plan and trial management, suspend/reactivate, manual provisioning, and a sales-leads inbox. |
+| **Governance** | An audit log of sign-ins, edits, payments and reversals, and role checks enforced on the server. |
+
+## Architecture
+
+- `server.ts`: Express app. Public routes, then JWT authentication, then the tenant schema is pinned for the request.
+- `server/database.ts`: PostgreSQL pool (production) or PGlite with a request mutex (development). Each authenticated request runs with `search_path` set to its school's schema.
+- `server/schema.ts`: platform tables (`public`) and the idempotent tenant schema migration, which runs for every school on startup.
+- `server/auth.ts`: login through a global `user_directory` (one email can belong to several schools), sessions, and parent/student ownership checks.
+- `server/platform.ts`: self-service sign-up and provisioning, the public admissions API, leads, and the platform console API.
+- `server/modules/*`: people, academics, finance (including M-Pesa), and operations.
+- `src/`: React + React Router + Tailwind. `marketing/` holds the public site, `app/` the school workspace (pages load on demand), and `platform/` the owner console. `ui/` is the shared component kit.
 
 ## Commands
 
-- `npm run dev` — local development server
-- `npm run typecheck` — TypeScript validation
-- `npm run build` — TypeScript compilation and Vite production build
+- `npm run dev`: development server with the demo school.
+- `npm run typecheck`: TypeScript validation.
+- `npm run build`: type-check, then a production frontend build.
+- `npm run test:api`: end-to-end API checks against a running server: roles, ownership, finance, M-Pesa replay protection, admissions, and tenant isolation. Set `API_URL`, `PLATFORM_ADMIN_EMAIL` and `PLATFORM_ADMIN_PASSWORD`. The suite signs in more than 10 times, so start the server with `LOGIN_RATE_LIMIT=1000` for test runs.
+
+## Upgrading from the previous version
+
+Startup migrations upgrade existing schemas in place: they add columns and tables and relax old constraints. An existing Greenfield database in `public` is registered as a tenant automatically. Logins from earlier provisioned schools are added to the login directory on first start. Back up your database before upgrading.

@@ -1,0 +1,409 @@
+import { randomBytes } from 'node:crypto';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import { NextFunction, Request, Response, Router } from 'express';
+import rateLimit from 'express-rate-limit';
+import { database, Queryable, withDatabaseSchema } from './database';
+import {
+  AuthedRequest,
+  HttpError,
+  ROLES,
+  Role,
+  SessionUser,
+  audit,
+  badRequest,
+  forbidden,
+  getSettings,
+  handle,
+  hasRole,
+  validate,
+} from './lib';
+
+const configuredSecret = process.env.JWT_SECRET;
+if (process.env.NODE_ENV === 'production' && (!configuredSecret || configuredSecret.length < 32)) {
+  throw new Error('JWT_SECRET must be configured with at least 32 characters in production.');
+}
+if (!configuredSecret) {
+  console.warn('[Auth] JWT_SECRET is not set; using a random secret. Sessions end when the server restarts.');
+}
+export const JWT_SECRET = configuredSecret || randomBytes(32).toString('hex');
+const TOKEN_TTL = process.env.SESSION_TTL || '8h';
+
+const DUMMY_HASH = bcrypt.hashSync(randomBytes(16).toString('hex'), 10);
+
+export function signToken(user: SessionUser) {
+  return jwt.sign(
+    {
+      id: user.id,
+      school_id: user.school_id,
+      role: user.role,
+      profile_id: user.profile_id,
+      name: user.name,
+      email: user.email,
+    },
+    JWT_SECRET,
+    { expiresIn: TOKEN_TTL as any, algorithm: 'HS256' }
+  );
+}
+
+/** Verifies the bearer token. No development fallbacks: every API call needs a real session. */
+export function authenticate(req: Request, res: Response, next: NextFunction) {
+  const header = req.headers.authorization;
+  if (!header?.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Please sign in to continue.' });
+  }
+  try {
+    const decoded = jwt.verify(header.slice(7).trim(), JWT_SECRET, { algorithms: ['HS256'] }) as SessionUser;
+    if (typeof decoded.id !== 'string' || typeof decoded.school_id !== 'string' || typeof decoded.role !== 'string') {
+      return res.status(401).json({ error: 'Your session is invalid. Please sign in again.' });
+    }
+    (req as AuthedRequest).user = decoded;
+    return next();
+  } catch {
+    return res.status(401).json({ error: 'Your session has expired. Please sign in again.' });
+  }
+}
+
+export function requirePlatformAdmin(req: Request, res: Response, next: NextFunction) {
+  const user = (req as AuthedRequest).user;
+  if (user?.role !== 'platform_admin' || user.school_id !== '__platform__') {
+    return res.status(403).json({ error: 'Only platform administrators can access this area.' });
+  }
+  return next();
+}
+
+/* ------------------------------------------------------------------ */
+/* Account helpers                                                      */
+/* ------------------------------------------------------------------ */
+
+export function assertPassword(password: unknown, label = 'Password'): string {
+  if (typeof password !== 'string' || password.length < 10) {
+    throw badRequest(`${label} must be at least 10 characters.`);
+  }
+  if (Buffer.byteLength(password, 'utf8') > 72) throw badRequest(`${label} must be 72 bytes or fewer.`);
+  if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+    throw badRequest(`${label} must include letters and numbers.`);
+  }
+  return password;
+}
+
+/** Generates a readable temporary password, e.g. for staff invitations. */
+export function temporaryPassword() {
+  const words = ['Maple', 'River', 'Cedar', 'Falcon', 'Summit', 'Harbor', 'Meadow', 'Atlas', 'Coral', 'Delta'];
+  const word = words[randomBytes(1)[0] % words.length];
+  return `${word}-${randomBytes(3).toString('hex')}-${(randomBytes(1)[0] % 90) + 10}`;
+}
+
+/**
+ * Creates a login in the current school schema and registers it in the global directory.
+ * Must run with search_path set to the school's schema.
+ */
+export async function createUserAccount(
+  db: Queryable,
+  input: {
+    id: string;
+    schoolId: string;
+    email: string;
+    password: string;
+    firstName: string;
+    lastName: string;
+    role: Exclude<Role, 'platform_admin'>;
+    phone?: string | null;
+    mustChangePassword?: boolean;
+  }
+) {
+  const email = input.email.trim().toLowerCase();
+  const existing = await db.query(
+    `SELECT 1 FROM users WHERE LOWER(email) = $1
+     UNION ALL SELECT 1 FROM public.platform_admins WHERE LOWER(email) = $1 LIMIT 1;`,
+    [email]
+  );
+  if (existing.rows.length) throw new HttpError(409, 'That email address already has an account.');
+
+  const hash = await bcrypt.hash(input.password, 12);
+  await db.query(
+    `INSERT INTO users (id, school_id, email, password_hash, first_name, last_name, role, status, phone, must_change_password)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8, $9);`,
+    [input.id, input.schoolId, email, hash, input.firstName, input.lastName, input.role, input.phone ?? null, Boolean(input.mustChangePassword)]
+  );
+  await db.query(
+    `INSERT INTO public.user_directory (email, school_id, user_id) VALUES ($1, $2, $3)
+     ON CONFLICT (email, school_id) DO UPDATE SET user_id = EXCLUDED.user_id;`,
+    [email, input.schoolId, input.id]
+  );
+}
+
+export async function updateDirectoryEmail(db: Queryable, schoolId: string, userId: string, email: string) {
+  await db.query(`DELETE FROM public.user_directory WHERE school_id = $1 AND user_id = $2;`, [schoolId, userId]);
+  await db.query(
+    `INSERT INTO public.user_directory (email, school_id, user_id) VALUES ($1, $2, $3)
+     ON CONFLICT (email, school_id) DO UPDATE SET user_id = EXCLUDED.user_id;`,
+    [email.toLowerCase(), schoolId, userId]
+  );
+}
+
+async function resolveProfileId(db: Queryable, userId: string, role: string): Promise<string | null> {
+  const lookup: Record<string, string> = {
+    teacher: 'SELECT id FROM teachers WHERE user_id = $1 LIMIT 1',
+    accountant: 'SELECT id FROM teachers WHERE user_id = $1 LIMIT 1',
+    librarian: 'SELECT id FROM teachers WHERE user_id = $1 LIMIT 1',
+    nurse: 'SELECT id FROM teachers WHERE user_id = $1 LIMIT 1',
+    staff: 'SELECT id FROM teachers WHERE user_id = $1 LIMIT 1',
+    parent: 'SELECT id FROM guardians WHERE user_id = $1 LIMIT 1',
+    student: 'SELECT id FROM students WHERE user_id = $1 LIMIT 1',
+  };
+  const sql = lookup[role];
+  if (!sql) return userId;
+  const { rows } = await db.query<{ id: string }>(sql, [userId]);
+  return rows[0]?.id ?? null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Ownership checks                                                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Whether the signed-in user may see a student's records.
+ * Staff: yes. Parents: only linked children. Students: only themselves.
+ */
+export async function canAccessStudent(user: SessionUser, studentId: string): Promise<boolean> {
+  if (hasRole(user, ROLES.staff)) return true;
+  if (user.role === 'student') return user.profile_id === studentId;
+  if (user.role === 'parent') {
+    const { rows } = await database.query(
+      `SELECT 1 FROM student_guardians sg JOIN guardians g ON g.id = sg.guardian_id
+       WHERE g.user_id = $1 AND sg.student_id = $2 LIMIT 1;`,
+      [user.id, studentId]
+    );
+    return rows.length > 0;
+  }
+  return false;
+}
+
+export async function assertStudentAccess(user: SessionUser, studentId: string) {
+  if (!(await canAccessStudent(user, studentId))) {
+    throw forbidden('You can only view records for your own children or yourself.');
+  }
+}
+
+/** Students a parent or student account is allowed to see. */
+export async function linkedStudentIds(user: SessionUser): Promise<string[]> {
+  if (user.role === 'student') return user.profile_id ? [user.profile_id] : [];
+  if (user.role !== 'parent') return [];
+  const { rows } = await database.query<{ student_id: string }>(
+    `SELECT sg.student_id FROM student_guardians sg JOIN guardians g ON g.id = sg.guardian_id WHERE g.user_id = $1;`,
+    [user.id]
+  );
+  return rows.map((r) => r.student_id);
+}
+
+/* ------------------------------------------------------------------ */
+/* Routes                                                               */
+/* ------------------------------------------------------------------ */
+
+export const loginRateLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: Number(process.env.LOGIN_RATE_LIMIT || 10),
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { error: 'Too many sign-in attempts. Please wait 15 minutes and try again.' },
+});
+
+type Candidate = {
+  user: any;
+  school: { id: string; name: string; schema_name: string; status: string; slug: string | null };
+};
+
+/** Public auth routes (no token required). */
+export const publicAuthRouter = Router();
+
+publicAuthRouter.post(
+  '/login',
+  loginRateLimit,
+  handle(async (req, res) => {
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const chosenSchool = typeof req.body?.school_id === 'string' ? req.body.school_id : undefined;
+    if (!email || !password || email.length > 255 || Buffer.byteLength(password, 'utf8') > 72) {
+      throw badRequest('Enter your email address and password.');
+    }
+
+    // 1. Platform administrators.
+    const platform = await database.query<any>(
+      `SELECT * FROM public.platform_admins WHERE LOWER(email) = $1 LIMIT 1;`,
+      [email]
+    );
+    if (platform.rows[0]) {
+      const admin = platform.rows[0];
+      if (!(await bcrypt.compare(password, admin.password_hash))) {
+        return res.status(401).json({ error: 'The email or password is incorrect.' });
+      }
+      const user: SessionUser = {
+        id: admin.id,
+        school_id: '__platform__',
+        role: 'platform_admin',
+        profile_id: admin.id,
+        name: `${admin.first_name} ${admin.last_name}`,
+        email: admin.email,
+      };
+      return { token: signToken(user), user };
+    }
+
+    // 2. School users via the global directory.
+    const directory = await database.query<any>(
+      `SELECT d.user_id, s.id, s.name, s.schema_name, s.status, s.slug
+       FROM public.user_directory d JOIN public.schools s ON s.id = d.school_id
+       WHERE d.email = $1 ORDER BY s.name;`,
+      [email]
+    );
+
+    const valid: Candidate[] = [];
+    for (const school of directory.rows) {
+      if (chosenSchool && school.id !== chosenSchool) continue;
+      const found = await withDatabaseSchema(school.schema_name, () =>
+        database.query<any>(`SELECT * FROM users WHERE id = $1 AND LOWER(email) = $2 LIMIT 1;`, [school.user_id, email])
+      );
+      const user = found.rows[0];
+      if (user && (await bcrypt.compare(password, user.password_hash))) valid.push({ user, school });
+    }
+
+    if (!valid.length) {
+      if (!directory.rows.length) await bcrypt.compare(password, DUMMY_HASH);
+      return res.status(401).json({ error: 'The email or password is incorrect.' });
+    }
+
+    if (valid.length > 1) {
+      return res.status(200).json({
+        choose_school: valid.map((c) => ({ id: c.school.id, name: c.school.name })),
+      });
+    }
+
+    const { user, school } = valid[0];
+    if (school.status === 'suspended') {
+      return res.status(403).json({ error: 'This school workspace is suspended. Please contact support.' });
+    }
+    if (user.status !== 'active') {
+      return res.status(403).json({ error: 'Your account is not active. Please contact your school office.' });
+    }
+
+    const session = await withDatabaseSchema(school.schema_name, async () => {
+      const profileId = await resolveProfileId(database, user.id, user.role);
+      await database.query(`UPDATE users SET last_login_at = CURRENT_TIMESTAMP WHERE id = $1;`, [user.id]);
+      const sessionUser: SessionUser = {
+        id: user.id,
+        school_id: school.id,
+        role: user.role,
+        profile_id: profileId,
+        name: `${user.first_name} ${user.last_name}`,
+        email: user.email,
+        school_name: school.name,
+      };
+      await audit(sessionUser, 'LOGIN', 'auth', user.id, { ip: req.ip });
+      return sessionUser;
+    });
+
+    return {
+      token: signToken(session),
+      user: { ...session, must_change_password: Boolean(user.must_change_password) },
+    };
+  })
+);
+
+/** Authenticated auth routes. */
+export const authRouter = Router();
+
+authRouter.get(
+  '/profile',
+  handle(async (req) => {
+    const user = req.user;
+    if (user.role === 'platform_admin') {
+      const { rows } = await database.query<any>(
+        `SELECT id, email, first_name, last_name FROM public.platform_admins WHERE id = $1;`,
+        [user.id]
+      );
+      if (!rows[0]) throw new HttpError(401, 'Your account no longer exists.');
+      return { user: { ...user, name: `${rows[0].first_name} ${rows[0].last_name}` } };
+    }
+
+    const { rows } = await database.query<any>(
+      `SELECT id, email, first_name, last_name, role, status, phone, must_change_password, last_login_at
+       FROM users WHERE id = $1;`,
+      [user.id]
+    );
+    const row = rows[0];
+    if (!row || row.status !== 'active') throw new HttpError(401, 'Your account is no longer active.');
+
+    const schoolRes = await database.query<any>(
+      `SELECT id, name, slug, plan, trial_ends_at, onboarding_completed, logo_url, status
+       FROM public.schools WHERE id = $1;`,
+      [user.school_id]
+    );
+    const settings = await getSettings();
+    const profileId = await resolveProfileId(database, row.id, row.role);
+
+    return {
+      user: {
+        id: row.id,
+        school_id: user.school_id,
+        role: row.role,
+        profile_id: profileId,
+        name: `${row.first_name} ${row.last_name}`,
+        first_name: row.first_name,
+        last_name: row.last_name,
+        email: row.email,
+        phone: row.phone,
+        must_change_password: row.must_change_password,
+        school_name: schoolRes.rows[0]?.name,
+      },
+      school: schoolRes.rows[0],
+      settings: {
+        currency: settings.currency,
+        motto: settings.motto,
+        logo_url: settings.logo_url || schoolRes.rows[0]?.logo_url || null,
+        primary_color: settings.primary_color,
+        curriculum: settings.curriculum,
+      },
+    };
+  })
+);
+
+authRouter.post(
+  '/change-password',
+  handle(async (req) => {
+    if (req.user.role === 'platform_admin') throw badRequest('Platform passwords are managed through the environment.');
+    const current = typeof req.body?.current_password === 'string' ? req.body.current_password : '';
+    const next = assertPassword(req.body?.new_password, 'New password');
+    const { rows } = await database.query<any>('SELECT password_hash FROM users WHERE id = $1;', [req.user.id]);
+    if (!rows[0] || !(await bcrypt.compare(current, rows[0].password_hash))) {
+      throw badRequest('Your current password is incorrect.');
+    }
+    const hash = await bcrypt.hash(next, 12);
+    await database.query(
+      `UPDATE users SET password_hash = $1, must_change_password = FALSE, updated_at = CURRENT_TIMESTAMP WHERE id = $2;`,
+      [hash, req.user.id]
+    );
+    await audit(req.user, 'PASSWORD_CHANGED', 'auth', req.user.id);
+    return { success: true };
+  })
+);
+
+authRouter.patch(
+  '/me',
+  handle(async (req) => {
+    if (req.user.role === 'platform_admin') throw badRequest('Not available for platform accounts.');
+    const values = validate(
+      req.body,
+      { first_name: { type: 'string', max: 128 }, last_name: { type: 'string', max: 128 }, phone: { type: 'phone' } },
+      true
+    );
+    if (values.first_name === null || values.last_name === null) throw badRequest('Your name cannot be empty.');
+    const keys = Object.keys(values);
+    if (!keys.length) return { success: true };
+    await database.query(
+      `UPDATE users SET ${keys.map((k, i) => `${k} = $${i + 1}`).join(', ')}, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $${keys.length + 1};`,
+      [...keys.map((k) => values[k]), req.user.id]
+    );
+    return { success: true };
+  })
+);
