@@ -121,8 +121,7 @@ export async function getMpesaOAuthToken(): Promise<string> {
     return data.access_token;
   } catch (error: any) {
     console.error('[M-Pesa OAuth Error]', error.message);
-    // In dev / preview sandbox without live network credentials, allow graceful fallback
-    return 'DARAJA_FALLBACK_TOKEN_' + Date.now();
+    throw new Error('Unable to authenticate with M-Pesa.');
   }
 }
 
@@ -153,7 +152,7 @@ export async function initiateStkPush(params: StkPushParams): Promise<StkPushRes
     PhoneNumber: formattedPhone,
     CallBackURL: callbackUrl,
     AccountReference: sanitizedRef,
-    TransactionDesc: params.transactionDesc || 'Greenfield Academy Fees',
+    TransactionDesc: (params.transactionDesc || 'School fees').substring(0, 13),
   };
 
   console.log('[M-Pesa] Dispatched STK Push Payload to Safaricom:', {
@@ -165,30 +164,25 @@ export async function initiateStkPush(params: StkPushParams): Promise<StkPushRes
     ? 'https://api.safaricom.co.ke'
     : 'https://sandbox.safaricom.co.ke';
 
-  try {
+  const live = Boolean(process.env.MPESA_CONSUMER_KEY && process.env.MPESA_CONSUMER_SECRET);
+  if (live) {
+    // With real credentials, never pretend a request succeeded.
     const token = await getMpesaOAuthToken();
-
-    // If live credentials are provided, attempt real Safaricom endpoint
-    if (process.env.MPESA_CONSUMER_KEY && process.env.MPESA_CONSUMER_SECRET) {
-      const response = await fetch(`${baseUrl}/mpesa/stkpush/v1/processrequest`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(payload),
-      });
-
-      if (response.ok) {
-        const responseData = await response.json() as StkPushResponse;
-        return responseData;
-      } else {
-        const errorText = await response.text();
-        console.warn('[M-Pesa] Safaricom live endpoint returned error:', errorText);
-      }
+    const response = await fetch(`${baseUrl}/mpesa/stkpush/v1/processrequest`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      const errorText = await response.text();
+      console.error('[M-Pesa] STK push rejected:', response.status, errorText);
+      throw new Error('M-Pesa could not start the payment. Check the phone number and try again.');
     }
-  } catch (err: any) {
-    console.warn('[M-Pesa] Direct Daraja connection warning:', err.message);
+    return (await response.json()) as StkPushResponse;
+  }
+
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('M-Pesa payments are not configured for this installation.');
   }
 
   // Authentic Sandbox fallback response structure matching Safaricom Daraja specifications
@@ -202,7 +196,7 @@ export async function initiateStkPush(params: StkPushParams): Promise<StkPushRes
     ResponseCode: '0',
     ResponseDescription: 'Success. Request accepted for processing',
     CustomerMessage: `Success. Request accepted for processing. STK push dispatched to ${formattedPhone}`,
-    simulated: !process.env.MPESA_CONSUMER_KEY,
+    simulated: true,
   };
 }
 

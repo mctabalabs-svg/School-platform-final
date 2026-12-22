@@ -1,115 +1,144 @@
 @import "tailwindcss";
 
-@layer utilities {
-  /* Hide scrollbar for Chrome, Safari and Opera */
-  .no-scrollbar::-webkit-scrollbar {
-    display: none;
-  }
-  /* Hide scrollbar for IE, Edge and Firefox */
-  .no-scrollbar {
-    -ms-overflow-style: none;  /* IE and Edge */
-    scrollbar-width: none;  /* Firefox */
-  }
+/* ------------------------------------------------------------------ */
+/* Design tokens                                                        */
+/* Forest green (trust, growth) + harvest gold (achievement) on warm    */
+/* paper. Fraunces for display, Plus Jakarta Sans for interface text.   */
+/* ------------------------------------------------------------------ */
+@theme {
+  --font-sans: 'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif;
+  --font-display: 'Fraunces', Georgia, serif;
+
+  --color-brand-50: #eef6f1;
+  --color-brand-100: #d6eadf;
+  --color-brand-200: #aed4bf;
+  --color-brand-300: #7db699;
+  --color-brand-400: #4f9474;
+  --color-brand-500: #2f7657;
+  --color-brand-600: #225e45;
+  --color-brand-700: #1c4c39;
+  --color-brand-800: #173d30;
+  --color-brand-900: #102b22;
+
+  --color-gold-50: #fdf7e7;
+  --color-gold-100: #faeac0;
+  --color-gold-200: #f4d68a;
+  --color-gold-300: #eec15a;
+  --color-gold-400: #e9b949;
+  --color-gold-500: #c9952a;
+  --color-gold-600: #a3741f;
+
+  --color-paper: #f7f6f1;
+  --color-ink: #17231f;
+  --color-muted: #5d6b65;
+  --color-line: #e3e6df;
+
+  --shadow-card: 0 1px 2px rgb(16 43 34 / 0.04), 0 1px 3px rgb(16 43 34 / 0.06);
+  --shadow-pop: 0 12px 32px -8px rgb(16 43 34 / 0.22), 0 4px 10px -4px rgb(16 43 34 / 0.1);
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
 }
 
 body {
-  min-width: 360px;
-  background: #f5f7f4;
-  color: #17231f;
-  font-family: 'Aptos', 'Segoe UI', sans-serif;
-}
-
-button:focus-visible,
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible {
-  outline: 2px solid #5d8a6e;
-  outline-offset: 2px;
-}
-
-.login-story {
-  isolation: isolate;
-  background:
-    radial-gradient(ellipse at 82% 18%, rgb(91 137 105 / 25%), transparent 34%),
-    radial-gradient(ellipse at 12% 90%, rgb(83 130 96 / 20%), transparent 32%),
-    linear-gradient(145deg, #173b30 0%, #1e4939 52%, #183a30 100%);
-}
-
-.login-orbit {
-  position: absolute;
-  z-index: -1;
-  width: min(58vw, 680px);
-  aspect-ratio: 1;
-  border: 1px solid rgb(237 231 204 / 9%);
-  border-radius: 50%;
-  pointer-events: none;
-}
-
-.login-orbit-one {
-  top: 7%;
-  right: -25%;
-  box-shadow:
-    0 0 0 42px rgb(237 231 204 / 3%),
-    0 0 0 84px rgb(237 231 204 / 2%);
-}
-
-.login-orbit-two {
-  right: -10%;
-  bottom: -42%;
-  width: min(42vw, 510px);
-  border-color: rgb(237 231 204 / 7%);
-}
-
-.school-login-panel {
-  isolation: isolate;
-  background:
-    radial-gradient(ellipse at 100% 0%, rgb(221 232 218 / 32%), transparent 36%),
-    #fbfcfa;
-}
-
-@media (min-width: 1024px) {
-  .school-login-panel {
-    border-left: 1px solid rgb(38 68 49 / 7%);
-  }
+  margin: 0;
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
 }
 
 ::selection {
-  background: #cce5d8;
-  color: #173d35;
+  background: var(--color-brand-100);
+  color: var(--color-brand-900);
 }
 
-.welcome-panel {
-  background-color: #173d35;
+:focus-visible {
+  outline: 2px solid var(--color-brand-500);
+  outline-offset: 2px;
+}
+
+.font-display {
+  font-family: var(--font-display);
+  font-optical-sizing: auto;
+  letter-spacing: -0.01em;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+/* Marketing hero texture */
+.hero-glow {
+  background:
+    radial-gradient(60rem 30rem at 85% -10%, rgb(233 185 73 / 0.18), transparent 60%),
+    radial-gradient(50rem 30rem at -10% 110%, rgb(79 148 116 / 0.25), transparent 60%),
+    linear-gradient(160deg, #102b22 0%, #173d30 55%, #1c4c39 100%);
+}
+
+.grid-lines {
   background-image:
-    radial-gradient(ellipse at 82% 18%, rgb(111 157 119 / 20%), transparent 34%),
-    linear-gradient(115deg, #173d35 0%, #205144 100%);
+    linear-gradient(rgb(255 255 255 / 0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgb(255 255 255 / 0.04) 1px, transparent 1px);
+  background-size: 48px 48px;
 }
 
-.metric-tile {
-  animation: tile-enter 420ms ease-out both;
-}
-
-.metric-tile:nth-child(2) {
-  animation-delay: 50ms;
-}
-
-.metric-tile:nth-child(3) {
-  animation-delay: 100ms;
-}
-
-.metric-tile:nth-child(4) {
-  animation-delay: 150ms;
-}
-
-@keyframes tile-enter {
+@keyframes rise {
   from {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
     transform: translateY(0);
   }
+}
+.animate-rise {
+  animation: rise 420ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-toast {
+  animation: toast-in 220ms ease-out both;
+}
+
+/* Printable documents (report cards, receipts, statements) */
+@media print {
+  body {
+    background: #fff;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+  .print-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    max-width: none !important;
+  }
+  @page {
+    margin: 14mm;
+  }
+}
+.print-only {
+  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -118,6 +147,7 @@ textarea:focus-visible {
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
 }

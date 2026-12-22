@@ -1,394 +1,121 @@
-import React, { useState, useEffect } from 'react';
-import { DashboardLayout } from './components/DashboardLayout';
-import { LoginModal, UserSession } from './components/LoginModal';
-import { DashboardOverview } from './components/DashboardOverview';
-import { StudentsView } from './components/StudentsView';
-import { StudentModal } from './components/StudentModal';
-import { AddStudentModal } from './components/AddStudentModal';
-import { TeachersView } from './components/TeachersView';
-import { ClassesView } from './components/ClassesView';
-import { AttendanceView } from './components/AttendanceView';
-import { AssessmentGrid } from './components/AssessmentGrid';
-import { FeePaymentsView } from './components/FeePaymentsView';
-import { ReportsView } from './components/ReportsView';
-import { AuditsView } from './components/AuditsView';
-import { ParentStudentLinkingView } from './components/ParentStudentLinkingView';
-import { ParentDashboardView } from './components/ParentDashboardView';
-import { StudentAssignmentsView } from './components/StudentAssignmentsView';
-import { PlatformAdminView } from './components/PlatformAdminView';
-import { SchoolWorkspaceView } from './components/SchoolWorkspaceView';
+import { ReactNode, lazy, Suspense } from 'react';
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { ROLE_GROUPS, Role, useAuth } from './lib/auth';
+import { Loading } from './ui';
+import { LandingPage } from './marketing/LandingPage';
+import { ApplyPage, LoginPage, SignupPage } from './marketing/AuthPages';
+import { AppShell } from './app/AppShell';
 
-import {
-  initialAdminProfile,
-  initialStudents,
-  initialTeachers,
-  initialClasses,
-} from './data/mockData';
-import { Student } from './types';
-import { CheckCircle2, ShieldAlert } from 'lucide-react';
+// Workspace pages are split into their own chunks so the marketing site stays fast.
+const Dashboard = lazy(() => import('./app/pages/Dashboard'));
+const Students = lazy(() => import('./app/pages/Students'));
+const StudentProfile = lazy(() => import('./app/pages/StudentProfile'));
+const Admissions = lazy(() => import('./app/pages/People').then((m) => ({ default: m.Admissions })));
+const Guardians = lazy(() => import('./app/pages/People').then((m) => ({ default: m.Guardians })));
+const Staff = lazy(() => import('./app/pages/People').then((m) => ({ default: m.Staff })));
+const StaffProfile = lazy(() => import('./app/pages/People').then((m) => ({ default: m.StaffProfile })));
+const Classes = lazy(() => import('./app/pages/Academics').then((m) => ({ default: m.Classes })));
+const ClassDetail = lazy(() => import('./app/pages/Academics').then((m) => ({ default: m.ClassDetail })));
+const Timetable = lazy(() => import('./app/pages/Academics').then((m) => ({ default: m.Timetable })));
+const Attendance = lazy(() => import('./app/pages/Attendance'));
+const Gradebook = lazy(() => import('./app/pages/Gradebook'));
+const Reports = lazy(() => import('./app/pages/Reports'));
+const Finance = lazy(() => import('./app/pages/Finance'));
+const Receipt = lazy(() => import('./app/pages/Finance').then((m) => ({ default: m.ReceiptPage })));
+const Statement = lazy(() => import('./app/pages/Finance').then((m) => ({ default: m.StatementPage })));
+const Fees = lazy(() => import('./app/pages/Portal').then((m) => ({ default: m.Fees })));
+const Homework = lazy(() => import('./app/pages/Portal').then((m) => ({ default: m.Homework })));
+const Announcements = lazy(() => import('./app/pages/Community').then((m) => ({ default: m.Announcements })));
+const Messages = lazy(() => import('./app/pages/Community').then((m) => ({ default: m.Messages })));
+const Calendar = lazy(() => import('./app/pages/Community').then((m) => ({ default: m.Calendar })));
+const Library = lazy(() => import('./app/pages/Operations').then((m) => ({ default: m.Library })));
+const Transport = lazy(() => import('./app/pages/Operations').then((m) => ({ default: m.Transport })));
+const Welfare = lazy(() => import('./app/pages/Operations').then((m) => ({ default: m.Welfare })));
+const Settings = lazy(() => import('./app/pages/Settings'));
+const Account = lazy(() => import('./app/pages/Settings').then((m) => ({ default: m.Account })));
+const PlatformConsole = lazy(() => import('./platform/PlatformConsole'));
+
+const portal: Role[] = ['parent', 'student'];
+
+function RequireAuth({ children, roles, platform = false }: { children: ReactNode; roles?: Role[]; platform?: boolean }) {
+  const { user, loading } = useAuth();
+  const location = useLocation();
+  if (loading) return <Loading label="Opening your workspace…" className="min-h-screen" />;
+  if (!user) return <Navigate to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`} replace />;
+  if (platform !== (user.role === 'platform_admin')) return <Navigate to={user.role === 'platform_admin' ? '/platform' : '/app'} replace />;
+  if (roles && !roles.includes(user.role)) return <Navigate to="/app" replace />;
+  return <>{children}</>;
+}
+
+function Workspace({ children, roles }: { children: ReactNode; roles?: Role[] }) {
+  return (
+    <RequireAuth roles={roles}>
+      <AppShell>
+        <Suspense fallback={<Loading />}>{children}</Suspense>
+      </AppShell>
+    </RequireAuth>
+  );
+}
 
 export default function App() {
-  const [students, setStudents] = useState<Student[]>(initialStudents);
-  const [teachers] = useState(initialTeachers);
-  const [classes] = useState(initialClasses);
-  const [activeTab, setActiveTab] = useState<string>('overview');
-
-  // Multi-Role Authenticated Session State (Day 2 JWT Integration)
-  const [session, setSession] = useState<UserSession | null>(null);
-  const [isSessionLoading, setIsSessionLoading] = useState(true);
-
-  const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    const verifySession = async () => {
-      const token = localStorage.getItem('ga_auth_token');
-      if (!token) {
-        localStorage.removeItem('ga_user_session');
-        if (active) setIsSessionLoading(false);
-        return;
-      }
-
-      try {
-        const response = await fetch('/api/auth/profile', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!response.ok) throw new Error('Your session has expired. Please sign in again.');
-        const data = await response.json();
-        const user = data.user;
-        const restoredSession: UserSession = {
-          id: user.id,
-          school_id: user.school_id,
-          school_name: user.school_name,
-          email: user.email,
-          name: user.name || `${user.first_name} ${user.last_name}`,
-          role: user.role,
-          profile_id: user.profile_id ?? null,
-          token,
-          profile: user.profile,
-        };
-        if (active) {
-          localStorage.setItem('ga_user_session', JSON.stringify(restoredSession));
-          setSession(restoredSession);
-        }
-      } catch {
-        localStorage.removeItem('ga_auth_token');
-        localStorage.removeItem('ga_user_session');
-      } finally {
-        if (active) setIsSessionLoading(false);
-      }
-    };
-
-    void verifySession();
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  // Modal States
-  const [viewingStudent, setViewingStudent] = useState<Student | null>(null);
-  const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [editingStudent, setEditingStudent] = useState<Student | null>(null);
-  const [studentModalDefaultTab, setStudentModalDefaultTab] = useState<'profile' | 'assignments'>('profile');
-
-  // Toast Notification state
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
-
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => {
-      setToastMessage(null);
-    }, 3500);
-  };
-
-  // Adjust default tab when session role changes
-  useEffect(() => {
-    if (!session) return;
-    if (session.role === 'teacher') {
-      setActiveTab('classes');
-    } else if (session.role === 'parent') {
-      setActiveTab('parent_dashboard');
-    } else if (session.role === 'student') {
-      setActiveTab('assignments');
-    } else {
-      setActiveTab('overview');
-    }
-  }, [session?.role]);
-
-  useEffect(() => {
-    if (!session?.token) return;
-
-    const verifyInterval = window.setInterval(async () => {
-      try {
-        const response = await fetch('/api/auth/profile', {
-          headers: { Authorization: `Bearer ${session.token}` },
-        });
-        if (response.status === 401 || response.status === 403) {
-          localStorage.removeItem('ga_auth_token');
-          localStorage.removeItem('ga_user_session');
-          setSession(null);
-        } else if (!response.ok) {
-          console.error('Unable to verify the current session:', response.status);
-        }
-      } catch (error) {
-        console.error('Session verification request failed:', error);
-      }
-    }, 5 * 60 * 1000);
-
-    return () => window.clearInterval(verifyInterval);
-  }, [session?.token]);
-
-  const handleLogout = () => {
-    localStorage.removeItem('ga_auth_token');
-    localStorage.removeItem('ga_user_session');
-    setSession(null);
-    setIsLoginModalOpen(false);
-  };
-
-  const handleLoginSuccess = (newSession: UserSession) => {
-    setSession(newSession);
-    setIsSessionLoading(false);
-    showToast(`Welcome back, ${newSession.name} (${newSession.role.toUpperCase()})!`);
-  };
-
-  const handleSaveStudent = (studentData: Omit<Student, 'id'> | Student) => {
-    if ('id' in studentData) {
-      // Edit existing
-      setStudents((prev) =>
-        prev.map((s) => (s.id === studentData.id ? (studentData as Student) : s))
-      );
-      showToast(`Student record for ${studentData.firstName} ${studentData.lastName} updated.`);
-    } else {
-      // Add new
-      const newStudent: Student = {
-        ...studentData,
-        id: `s-${Date.now()}`,
-      };
-      setStudents((prev) => [newStudent, ...prev]);
-      showToast(`New student ${newStudent.firstName} ${newStudent.lastName} enrolled successfully!`);
-    }
-  };
-
-  const handleDeleteStudent = (id: string) => {
-    const target = students.find((s) => s.id === id);
-    setStudents((prev) => prev.filter((s) => s.id !== id));
-    showToast(`Removed student record (${target?.firstName || 'Student'}).`);
-  };
-
-  if (isSessionLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-950 text-sm text-slate-300">
-        Verifying your session…
-      </div>
-    );
-  }
-
-  if (!session) {
-    return (
-      <LoginModal
-        isOpen
-        canClose={false}
-        onClose={() => undefined}
-        onLoginSuccess={handleLoginSuccess}
-      />
-    );
-  }
-
-  if (session.role === 'platform_admin') {
-    return <PlatformAdminView session={session} onLogout={handleLogout} />;
-  }
-
-  if (session.school_id !== 'SCH-KEN-2026-001') {
-    return <SchoolWorkspaceView session={session} onLogout={handleLogout} />;
-  }
-
+  const g = ROLE_GROUPS;
   return (
-    <DashboardLayout
-      session={session}
-      activeNavId={activeTab}
-      onSelectNav={(tabId) => setActiveTab(tabId)}
-      onLogout={handleLogout}
-      onOpenLoginModal={() => setIsLoginModalOpen(true)}
-    >
-      {/* 1. District / School Overview View */}
-      {activeTab === 'overview' && (
-        <DashboardOverview
-          name={session.name}
-          school={session.school_name || initialAdminProfile.school}
-          students={students}
-          teachers={teachers}
-          classes={classes}
-          onAddStudent={() => {
-              setEditingStudent(null);
-              setIsAddModalOpen(true);
-          }}
-          onNavigate={(tab) => setActiveTab(tab)}
-        />
-      )}
+    <Routes>
+      <Route path="/" element={<LandingPage />} />
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/signup" element={<SignupPage />} />
+      <Route path="/apply/:slug" element={<ApplyPage />} />
 
-      {/* 2. Parent Dashboard View (Day 5 MVP) - Accessible only when session role is 'parent' */}
-      {activeTab === 'parent_dashboard' && (
-        <ParentDashboardView
-          session={session}
-          onNavigateTab={(tab) => {
-            setActiveTab(tab);
-          }}
-        />
-      )}
-
-      {/* 2. Parent-Student Linking & Guardian Registry (Day 5 MVP) */}
-      {activeTab === 'parents' && (
-        <div className="space-y-4">
-          <ParentStudentLinkingView />
-        </div>
-      )}
-
-      {/* 3. Students Registry / Linked Children View */}
-      {activeTab === 'students' && (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-              {session.role === 'parent' ? 'Registered Dependent Children' : 'Student Registry & Roster'}
-            </h3>
-          </div>
-          <StudentsView
-            students={
-              session.role === 'parent'
-                ? students.filter((s) => s.id === 's-1' || s.id === 's-2')
-                : students
-            }
-            onAddStudent={() => {
-              setEditingStudent(null);
-              setIsAddModalOpen(true);
-            }}
-            onViewStudent={(student) => {
-              setViewingStudent(student);
-              setStudentModalDefaultTab('profile');
-            }}
-            onOpenAssignments={(student) => {
-              setViewingStudent(student);
-              setStudentModalDefaultTab('assignments');
-            }}
-            onEditStudent={(student) => {
-              setEditingStudent(student);
-              setIsAddModalOpen(true);
-            }}
-            onDeleteStudent={handleDeleteStudent}
-          />
-        </div>
-      )}
-
-      {/* 3. Teachers / Faculty Directory View */}
-      {activeTab === 'teachers' && (
-        <div className="space-y-4">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-            Faculty Directory & Departmental Leads
-          </h3>
-          <TeachersView teachers={teachers} />
-        </div>
-      )}
-
-      {/* 4. Manage Classes / Timetable View */}
-      {activeTab === 'classes' && (
-        <div className="space-y-4">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-            {session.role === 'student' ? 'Course Schedule & Classrooms' : 'Academic Class Roster & Schedules'}
-          </h3>
-          <ClassesView classes={classes} />
-        </div>
-      )}
-
-      {/* 5. Attendance & Truancy View */}
-      {activeTab === 'attendance' && (
-        <div className="space-y-4">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-            Attendance Register & Truancy Audit
-          </h3>
-          <AttendanceView />
-        </div>
-      )}
-
-      {/* 6. Competency & Strands Grading View */}
-      {activeTab === 'grading' && (
-        <div className="space-y-4">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-            Continuous Assessments & CBC Strand Rubrics
-          </h3>
-          <AssessmentGrid />
-        </div>
-      )}
-
-      {/* 7. Fee Clearance & M-Pesa Payments View */}
-      {activeTab === 'finance' && (
-        <div className="space-y-4">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-            Safaricom M-Pesa Fee Settlement & Clearance Ledger
-          </h3>
-          <FeePaymentsView />
-        </div>
-      )}
-
-      {/* 8. Summative Report Cards & Broadsheet Dossier */}
-      {activeTab === 'reports' && (
-        <div className="space-y-4">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-            Official Summative Transcripts & CBC Broadsheets
-          </h3>
-          <ReportsView />
-        </div>
-      )}
-
-      {/* 9. Immutable System Security & Audits View */}
-      {activeTab === 'audits' && (
-        <div className="space-y-4">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-            District Security Audits & Access Logs
-          </h3>
-          <AuditsView />
-        </div>
-      )}
-
-      {/* 10. Student Assignments & Submission Portal (Day 5 MVP) */}
-      {activeTab === 'assignments' && (
-        <div className="space-y-4">
-          <StudentAssignmentsView session={session} />
-        </div>
-      )}
-
-      {/* Modals & Overlays */}
-      <StudentModal
-        student={viewingStudent}
-        isOpen={!!viewingStudent}
-        onClose={() => setViewingStudent(null)}
-        defaultTab={studentModalDefaultTab}
+      <Route
+        path="/platform"
+        element={
+          <RequireAuth platform>
+            <Suspense fallback={<Loading className="min-h-screen" />}>
+              <PlatformConsole />
+            </Suspense>
+          </RequireAuth>
+        }
       />
 
-      <AddStudentModal
-        isOpen={isAddModalOpen}
-        onClose={() => {
-          setIsAddModalOpen(false);
-          setEditingStudent(null);
-        }}
-        onSave={handleSaveStudent}
-        initialData={editingStudent}
-      />
+      <Route path="/app" element={<Workspace><Dashboard /></Workspace>} />
+      <Route path="/app/students" element={<Workspace roles={[...g.staff, 'parent']}><Students /></Workspace>} />
+      <Route path="/app/students/:id" element={<Workspace><StudentProfile /></Workspace>} />
+      <Route path="/app/admissions" element={<Workspace roles={g.leadership}><Admissions /></Workspace>} />
+      <Route path="/app/guardians" element={<Workspace roles={g.staff}><Guardians /></Workspace>} />
+      <Route path="/app/staff" element={<Workspace roles={g.staff}><Staff /></Workspace>} />
+      <Route path="/app/staff/:id" element={<Workspace roles={g.staff}><StaffProfile /></Workspace>} />
+      <Route path="/app/classes" element={<Workspace roles={g.academic}><Classes /></Workspace>} />
+      <Route path="/app/classes/:id" element={<Workspace roles={g.staff}><ClassDetail /></Workspace>} />
+      <Route path="/app/timetable" element={<Workspace><Timetable /></Workspace>} />
+      <Route path="/app/attendance" element={<Workspace roles={g.academic}><Attendance /></Workspace>} />
+      <Route path="/app/gradebook" element={<Workspace roles={g.academic}><Gradebook /></Workspace>} />
+      <Route path="/app/reports" element={<Workspace roles={[...g.academic, ...portal]}><Reports /></Workspace>} />
+      <Route path="/app/finance" element={<Workspace roles={g.finance}><Finance /></Workspace>} />
+      <Route path="/app/receipts/:id" element={<Workspace><Receipt /></Workspace>} />
+      <Route path="/app/statements/:id" element={<Workspace><Statement /></Workspace>} />
+      <Route path="/app/fees" element={<Workspace roles={portal}><Fees /></Workspace>} />
+      <Route path="/app/homework" element={<Workspace roles={portal}><Homework /></Workspace>} />
+      <Route path="/app/announcements" element={<Workspace><Announcements /></Workspace>} />
+      <Route path="/app/messages" element={<Workspace roles={[...g.leadership, 'accountant']}><Messages /></Workspace>} />
+      <Route path="/app/calendar" element={<Workspace><Calendar /></Workspace>} />
+      <Route path="/app/library" element={<Workspace roles={g.library}><Library /></Workspace>} />
+      <Route path="/app/transport" element={<Workspace roles={g.staff}><Transport /></Workspace>} />
+      <Route path="/app/welfare" element={<Workspace roles={g.welfare}><Welfare /></Workspace>} />
+      <Route path="/app/settings" element={<Workspace roles={g.owners}><Settings /></Workspace>} />
+      <Route path="/app/account" element={<Workspace><Account /></Workspace>} />
+      <Route path="*" element={<NotFound />} />
+    </Routes>
+  );
+}
 
-      <LoginModal
-        isOpen={isLoginModalOpen}
-        onClose={() => setIsLoginModalOpen(false)}
-        onLoginSuccess={handleLoginSuccess}
-      />
-
-      {/* Toast Notification Container */}
-      {toastMessage && (
-        <div
-          id="system-toast-notification"
-          className="fixed bottom-6 right-6 z-50 bg-slate-900 text-white text-xs sm:text-sm font-medium px-4 py-3 rounded-xl shadow-2xl border border-slate-700/80 flex items-center gap-2.5 animate-in slide-in-from-bottom-5 duration-200"
-        >
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>{toastMessage}</span>
-        </div>
-      )}
-    </DashboardLayout>
+function NotFound() {
+  return (
+    <div className="flex min-h-screen flex-col items-center justify-center bg-paper p-6 text-center">
+      <p className="font-display text-6xl font-semibold text-brand-800">404</p>
+      <h1 className="mt-3 text-lg font-semibold text-ink">This page doesn’t exist.</h1>
+      <a href="/" className="mt-6 text-sm font-semibold text-brand-700">
+        Go home
+      </a>
+    </div>
   );
 }

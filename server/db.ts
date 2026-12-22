@@ -1,363 +1,51 @@
-import knex from 'knex';
 import bcrypt from 'bcryptjs';
-import { database } from './database';
-
-// Knex Query Builder instance with PostgreSQL dialect
-export const qb = knex({
-  client: 'pg',
-});
+import { randomUUID } from 'node:crypto';
+import { database, withDatabaseSchema } from './database';
+import { migratePlatformSchema, migrateTenantSchema } from './schema';
+import { saveSettings } from './lib';
 
 export const pglite = database;
 
-export interface DBTransaction {
-  query: (sql: string, params?: any[]) => Promise<any>;
-}
+export const DEMO_SCHOOL_ID = 'SCH-KEN-2026-001';
+
+const demoEnabled = () =>
+  process.env.DEMO_SCHOOL ? process.env.DEMO_SCHOOL === 'true' : process.env.NODE_ENV !== 'production';
 
 /**
- * Initializes tables with PostgreSQL strict schemas:
- * - attendance table with UNIQUE(student_id, date, class_id)
- * - audit_logs table (immutable ledger)
- * - classes, students, enrollments, terms tables
+ * Startup: platform tables, platform admin, every school's tenant schema, login directory.
  */
-export async function initDatabase(options: { seed?: boolean } = {}): Promise<void> {
-  if (options.seed !== false) {
-    await pglite.query(`
-      CREATE TABLE IF NOT EXISTS platform_admins (
-        id VARCHAR(64) PRIMARY KEY,
-        email VARCHAR(255) NOT NULL UNIQUE,
-        password_hash VARCHAR(255) NOT NULL,
-        first_name VARCHAR(128) NOT NULL,
-        last_name VARCHAR(128) NOT NULL,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+export async function initDatabase(): Promise<void> {
+  await migratePlatformSchema();
+  await bootstrapPlatformAdmin();
+
+  // The original single-school install keeps its data in `public`. Register it as a tenant
+  // if demo mode is on or if that data already exists.
+  const legacy = await database.query<{ n: string }>(
+    `SELECT COUNT(*) AS n FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'users';`
+  );
+  const hasLegacyUsers = Number(legacy.rows[0].n) > 0 && Number((await database.query<{ n: string }>('SELECT COUNT(*) AS n FROM public.users;')).rows[0].n) > 0;
+  if (demoEnabled() || hasLegacyUsers) {
+    await database.query(
+      `INSERT INTO public.schools (id, name, admin_email, schema_name, status, slug, plan, country, curriculum, source, onboarding_completed)
+       VALUES ($1, 'Greenfield Academy', 'admin@greenfield.edu', 'public', 'active', 'greenfield-academy', 'growth', 'Kenya', 'CBC', 'demo', TRUE)
+       ON CONFLICT (id) DO UPDATE SET slug = COALESCE(public.schools.slug, EXCLUDED.slug);`,
+      [DEMO_SCHOOL_ID]
+    );
+  }
+
+  const schools = await database.query<{ id: string; schema_name: string }>('SELECT id, schema_name FROM public.schools;');
+  for (const school of schools.rows) {
+    await withDatabaseSchema(school.schema_name, async () => {
+      await migrateTenantSchema();
+      if (school.id === DEMO_SCHOOL_ID && demoEnabled()) await seedDemoSchool();
+      // Make sure every login in this school is reachable from the global directory.
+      await database.query(
+        `INSERT INTO public.user_directory (email, school_id, user_id)
+         SELECT LOWER(email), $1, id FROM users ON CONFLICT (email, school_id) DO NOTHING;`,
+        [school.id]
       );
-    `);
-    await pglite.query(`
-      CREATE TABLE IF NOT EXISTS schools (
-        id VARCHAR(64) PRIMARY KEY,
-        name VARCHAR(255) NOT NULL,
-        admin_email VARCHAR(255) NOT NULL,
-        schema_name VARCHAR(63) NOT NULL UNIQUE,
-        status VARCHAR(32) NOT NULL DEFAULT 'setup_pending'
-          CHECK (status IN ('setup_pending', 'active', 'suspended')),
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
-    await pglite.query(`
-      CREATE TABLE IF NOT EXISTS platform_school_admins (
-        id VARCHAR(64) PRIMARY KEY,
-        school_id VARCHAR(64) NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
-        email VARCHAR(255) NOT NULL UNIQUE,
-        password_hash VARCHAR(255) NOT NULL,
-        first_name VARCHAR(128) NOT NULL,
-        last_name VARCHAR(128) NOT NULL,
-        status VARCHAR(32) NOT NULL DEFAULT 'setup_pending',
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
-    await bootstrapPlatformAdmin();
+    });
   }
-
-  // 1. Terms Table
-  await pglite.query(`
-    CREATE TABLE IF NOT EXISTS terms (
-      id VARCHAR(64) PRIMARY KEY,
-      name VARCHAR(255) NOT NULL,
-      academic_year VARCHAR(64) NOT NULL,
-      is_active BOOLEAN DEFAULT TRUE,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-  `);
-
-  // 2. Classes Table
-  await pglite.query(`
-    CREATE TABLE IF NOT EXISTS classes (
-      id VARCHAR(64) PRIMARY KEY,
-      code VARCHAR(64) NOT NULL UNIQUE,
-      title VARCHAR(255) NOT NULL,
-      grade VARCHAR(64) NOT NULL,
-      instructor VARCHAR(255) NOT NULL,
-      room VARCHAR(64) NOT NULL,
-      schedule VARCHAR(255) NOT NULL,
-      capacity INT DEFAULT 30,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-  `);
-
-  // 3. Students Table
-  await pglite.query(`
-    CREATE TABLE IF NOT EXISTS students (
-      id VARCHAR(64) PRIMARY KEY,
-      student_id VARCHAR(64) NOT NULL UNIQUE,
-      first_name VARCHAR(128) NOT NULL,
-      last_name VARCHAR(128) NOT NULL,
-      grade VARCHAR(64) NOT NULL,
-      section VARCHAR(128) NOT NULL,
-      email VARCHAR(255) NOT NULL,
-      guardian_name VARCHAR(255),
-      guardian_phone VARCHAR(64),
-      avatar_url TEXT,
-      gpa NUMERIC(3,2) DEFAULT 4.0,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-  `);
-
-  // 4. Enrollments Table
-  await pglite.query(`
-    CREATE TABLE IF NOT EXISTS enrollments (
-      id VARCHAR(64) PRIMARY KEY,
-      class_id VARCHAR(64) NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
-      student_id VARCHAR(64) NOT NULL REFERENCES students(id) ON DELETE CASCADE,
-      enrolled_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      CONSTRAINT unique_class_student UNIQUE (class_id, student_id)
-    );
-  `);
-
-  // 5. Attendance Table with UNIQUE (student_id, date, class_id)
-  await pglite.query(`
-    CREATE TABLE IF NOT EXISTS attendance (
-      id VARCHAR(128) PRIMARY KEY,
-      student_id VARCHAR(64) NOT NULL,
-      class_id VARCHAR(64) NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
-      term_id VARCHAR(64) NOT NULL,
-      date VARCHAR(10) NOT NULL,
-      status VARCHAR(16) NOT NULL CHECK (status IN ('present', 'absent', 'late')),
-      remarks TEXT,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      CONSTRAINT unique_student_date_class UNIQUE (student_id, date, class_id)
-    );
-  `);
-
-  // 6. Subjects / Learning Areas Table
-  await pglite.query(`
-    CREATE TABLE IF NOT EXISTS subjects (
-      id VARCHAR(64) PRIMARY KEY,
-      code VARCHAR(64) NOT NULL UNIQUE,
-      name VARCHAR(255) NOT NULL,
-      department VARCHAR(128) NOT NULL,
-      curriculum_type VARCHAR(32) DEFAULT 'both' CHECK (curriculum_type IN ('numeric', 'cbc', 'both')),
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-  `);
-
-  // 7. Assessments (Continuous Assessments, Rubrics, Exams, Strand Tasks)
-  await pglite.query(`
-    CREATE TABLE IF NOT EXISTS assessments (
-      id VARCHAR(64) PRIMARY KEY,
-      title VARCHAR(255) NOT NULL,
-      class_id VARCHAR(64) NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
-      subject_id VARCHAR(64) NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
-      term_id VARCHAR(64) NOT NULL,
-      assessment_type VARCHAR(64) NOT NULL,
-      evaluation_system VARCHAR(32) NOT NULL CHECK (evaluation_system IN ('numeric', 'cbc')),
-      max_score NUMERIC(5,2) DEFAULT 100.00,
-      weightage NUMERIC(5,2) DEFAULT 30.00,
-      strand_name VARCHAR(255),
-      sub_strand VARCHAR(255),
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-  `);
-
-  // 8. Results / Evaluation Scores Table with strict UNIQUE(assessment_id, student_id, term_id)
-  await pglite.query(`
-    CREATE TABLE IF NOT EXISTS results (
-      id VARCHAR(128) PRIMARY KEY,
-      assessment_id VARCHAR(64) NOT NULL REFERENCES assessments(id) ON DELETE CASCADE,
-      student_id VARCHAR(64) NOT NULL REFERENCES students(id) ON DELETE CASCADE,
-      class_id VARCHAR(64) NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
-      subject_id VARCHAR(64) NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
-      term_id VARCHAR(64) NOT NULL,
-      evaluation_system VARCHAR(32) NOT NULL CHECK (evaluation_system IN ('numeric', 'cbc')),
-      raw_score NUMERIC(5,2),
-      percentage NUMERIC(5,2),
-      grade_letter VARCHAR(8),
-      cbc_rating VARCHAR(8) CHECK (cbc_rating IN ('EE', 'ME', 'AE', 'BE', NULL)),
-      teacher_comment TEXT,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      CONSTRAINT unique_student_assessment UNIQUE (assessment_id, student_id, term_id)
-    );
-  `);
-
-  // 9. Audit Logs Table (immutable append-only table)
-  await pglite.query(`
-    CREATE TABLE IF NOT EXISTS audit_logs (
-      id VARCHAR(128) PRIMARY KEY,
-      action VARCHAR(128) NOT NULL,
-      entity VARCHAR(64) NOT NULL,
-      class_id VARCHAR(64),
-      term_id VARCHAR(64),
-      subject_id VARCHAR(64),
-      date VARCHAR(10),
-      actor VARCHAR(255) NOT NULL,
-      details TEXT NOT NULL,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-  `);
-
-  // 10. Student Fee Accounts & Invoices Table (Day 11 Real-Time Payments)
-  await pglite.query(`
-    CREATE TABLE IF NOT EXISTS student_fee_accounts (
-      id VARCHAR(64) PRIMARY KEY,
-      student_id VARCHAR(64) NOT NULL REFERENCES students(id) ON DELETE CASCADE,
-      term_id VARCHAR(64) NOT NULL,
-      account_number VARCHAR(64) UNIQUE NOT NULL,
-      fee_structure_name VARCHAR(128) DEFAULT 'Standard Term Tuition & STEM Labs',
-      total_billed NUMERIC(10,2) NOT NULL DEFAULT 45000.00,
-      amount_paid NUMERIC(10,2) NOT NULL DEFAULT 0.00,
-      balance NUMERIC(10,2) NOT NULL DEFAULT 45000.00,
-      status VARCHAR(32) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'PARTIAL', 'CLEARED', 'OVERPAID')),
-      due_date VARCHAR(10),
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      CONSTRAINT unique_student_term_fee UNIQUE (student_id, term_id)
-    );
-  `);
-
-  // 11. Payments Tracking Table (M-Pesa Daraja STK Push & Callbacks)
-  await pglite.query(`
-    CREATE TABLE IF NOT EXISTS payments (
-      id VARCHAR(128) PRIMARY KEY,
-      checkout_request_id VARCHAR(128) UNIQUE NOT NULL,
-      merchant_request_id VARCHAR(128),
-      student_id VARCHAR(64) NOT NULL REFERENCES students(id) ON DELETE CASCADE,
-      parent_id VARCHAR(64),
-      parent_phone VARCHAR(20) NOT NULL,
-      amount NUMERIC(10,2) NOT NULL,
-      mpesa_receipt_number VARCHAR(64) UNIQUE,
-      transaction_date VARCHAR(32),
-      status VARCHAR(32) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'COMPLETED', 'FAILED', 'CANCELLED')),
-      result_code INTEGER,
-      result_desc TEXT,
-      raw_callback_payload TEXT,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-  `);
-
-  // 12. Users Table (Unified Authentication & RBAC)
-  await pglite.query(`
-    CREATE TABLE IF NOT EXISTS users (
-      id VARCHAR(64) PRIMARY KEY,
-      school_id VARCHAR(64) NOT NULL,
-      email VARCHAR(255) UNIQUE NOT NULL,
-      password_hash VARCHAR(255) NOT NULL,
-      first_name VARCHAR(128) NOT NULL,
-      last_name VARCHAR(128) NOT NULL,
-      role VARCHAR(64) NOT NULL CHECK (role IN ('admin', 'super_admin', 'principal', 'teacher', 'parent', 'student', 'accountant')),
-      status VARCHAR(32) NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended', 'pending', 'inactive')),
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-  `);
-
-  // 13. Teachers Profile Table
-  await pglite.query(`
-    CREATE TABLE IF NOT EXISTS teachers (
-      id VARCHAR(64) PRIMARY KEY,
-      user_id VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      staff_id VARCHAR(64) UNIQUE NOT NULL,
-      specialization VARCHAR(255),
-      department VARCHAR(128),
-      phone VARCHAR(64),
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-  `);
-
-  // 14. Parents Profile Table
-  await pglite.query(`
-    CREATE TABLE IF NOT EXISTS parents (
-      id VARCHAR(64) PRIMARY KEY,
-      user_id VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      national_id VARCHAR(64),
-      occupation VARCHAR(128),
-      phone VARCHAR(64),
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-  `);
-
-  // Ensure user_id column exists on students
-  try {
-    await pglite.query(`ALTER TABLE students ADD COLUMN IF NOT EXISTS user_id VARCHAR(64);`);
-  } catch (e) {
-    // Ignore if column exists
-  }
-
-  // 15. Teacher Subject & Class Assignments Table (for ownership & marking authorizations)
-  await pglite.query(`
-    CREATE TABLE IF NOT EXISTS teacher_assignments (
-      id VARCHAR(64) PRIMARY KEY,
-      teacher_id VARCHAR(64) NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
-      class_id VARCHAR(64) NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
-      subject_id VARCHAR(64) NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
-      academic_year VARCHAR(64) DEFAULT '2025-2026',
-      term_id VARCHAR(64) DEFAULT 'term-fall-2025',
-      is_active BOOLEAN DEFAULT TRUE,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      CONSTRAINT unique_teacher_class_subject UNIQUE (teacher_id, class_id, subject_id, term_id)
-    );
-  `);
-
-  // 16. Parent & Student Relationship Mapping Table
-  await pglite.query(`
-    CREATE TABLE IF NOT EXISTS parent_students (
-      id VARCHAR(64) PRIMARY KEY,
-      parent_id VARCHAR(64),
-      parent_user_id VARCHAR(64) NOT NULL,
-      parent_name VARCHAR(255) NOT NULL,
-      parent_email VARCHAR(255) NOT NULL,
-      parent_phone VARCHAR(20) NOT NULL,
-      student_id VARCHAR(64) NOT NULL REFERENCES students(id) ON DELETE CASCADE,
-      relationship VARCHAR(64) DEFAULT 'Parent/Guardian'
-    );
-  `);
-
-  // 17. Assignment Submissions Table
-  await pglite.query(`
-    CREATE TABLE IF NOT EXISTS assignment_submissions (
-      id VARCHAR(64) PRIMARY KEY,
-      assessment_id VARCHAR(64) NOT NULL REFERENCES assessments(id) ON DELETE CASCADE,
-      student_id VARCHAR(64) NOT NULL REFERENCES students(id) ON DELETE CASCADE,
-      submission_text TEXT,
-      file_name VARCHAR(255),
-      file_size VARCHAR(64),
-      file_url TEXT,
-      attachment_type VARCHAR(64),
-      external_link TEXT,
-      comments TEXT,
-      status VARCHAR(32) DEFAULT 'submitted',
-      submitted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      CONSTRAINT unique_student_submission UNIQUE (assessment_id, student_id)
-    );
-  `);
-
-  // Ensure due_date and instructions columns exist on assessments
-  try {
-    await pglite.query(`ALTER TABLE assessments ADD COLUMN IF NOT EXISTS due_date VARCHAR(64);`);
-    await pglite.query(`ALTER TABLE assessments ADD COLUMN IF NOT EXISTS instructions TEXT;`);
-  } catch (e) {
-    // Ignore if column exists
-  }
-
-  // Migration helper for audit_logs if subject_id column didn't exist in early migration
-  try {
-    await pglite.query(`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS subject_id VARCHAR(64);`);
-  } catch (e) {
-    // Ignore if column exists
-  }
-
-  if (options.seed === false) return;
-
-  // Seed default data if database is empty
-  await seedInitialData();
-
-  // Ensure subjects and assessments seed rows exist even if terms was already seeded in previous runs
-  await seedSubjectsAndAssessments();
-
-  // Ensure fee accounts, parents, users, and teacher assignments exist
-  await seedFeeAccountsAndParents();
-  await seedUsersAndProfiles();
 }
 
 async function bootstrapPlatformAdmin() {
@@ -367,343 +55,519 @@ async function bootstrapPlatformAdmin() {
   if (!email || !password || password.length < 16 || Buffer.byteLength(password, 'utf8') > 72) {
     throw new Error('Set PLATFORM_ADMIN_EMAIL and a PLATFORM_ADMIN_PASSWORD that is at least 16 characters and no more than 72 bytes.');
   }
-
-  const firstName = process.env.PLATFORM_ADMIN_FIRST_NAME?.trim() || 'Platform';
-  const lastName = process.env.PLATFORM_ADMIN_LAST_NAME?.trim() || 'Administrator';
   const passwordHash = await bcrypt.hash(password, 12);
-  await pglite.query(
-    `INSERT INTO platform_admins (id, email, password_hash, first_name, last_name)
-     VALUES ($1, $2, $3, $4, $5)
-     ON CONFLICT (email) DO NOTHING;`,
-    [`platform-${crypto.randomUUID()}`, email, passwordHash, firstName, lastName]
+  await database.query(
+    `INSERT INTO public.platform_admins (id, email, password_hash, first_name, last_name)
+     VALUES ($1, $2, $3, $4, $5) ON CONFLICT (email) DO NOTHING;`,
+    [
+      `platform-${randomUUID()}`,
+      email,
+      passwordHash,
+      process.env.PLATFORM_ADMIN_FIRST_NAME?.trim() || 'Platform',
+      process.env.PLATFORM_ADMIN_LAST_NAME?.trim() || 'Administrator',
+    ]
   );
 }
 
-async function seedFeeAccountsAndParents() {
-  try {
-    const feeRes = await pglite.query<{ count: string }>('SELECT COUNT(*) as count FROM student_fee_accounts');
-    if (Number(feeRes.rows[0]?.count || 0) === 0) {
-      const feeAccounts = [
-        ['fee-s1', 's-1', 'term-fall-2025', 'ACC-STU-001', 'Tuition & STEM Practical Fee', 45000.00, 20000.00, 25000.00, 'PARTIAL', '2026-09-15'],
-        ['fee-s2', 's-2', 'term-fall-2025', 'ACC-STU-002', 'Full Boarding & Honors Program', 55000.00, 55000.00, 0.00, 'CLEARED', '2026-09-15'],
-        ['fee-s3', 's-3', 'term-fall-2025', 'ACC-STU-003', 'Tuition & Arts Studio Materials', 42000.00, 10000.00, 32000.00, 'PARTIAL', '2026-09-15'],
-        ['fee-s4', 's-4', 'term-fall-2025', 'ACC-STU-004', 'Tuition & Senior STEM Labs', 45000.00, 0.00, 45000.00, 'PENDING', '2026-09-15'],
-        ['fee-s5', 's-5', 'term-fall-2025', 'ACC-STU-005', 'Standard Tuition Fee', 38000.00, 38000.00, 0.00, 'CLEARED', '2026-09-15'],
-        ['fee-s6', 's-6', 'term-fall-2025', 'ACC-STU-006', 'Tuition & Humanities Seminar Fee', 40000.00, 15000.00, 25000.00, 'PARTIAL', '2026-09-15'],
-        ['fee-s7', 's-7', 'term-fall-2025', 'ACC-STU-007', 'Tuition & Biology Lab Practical', 43000.00, 0.00, 43000.00, 'PENDING', '2026-09-15'],
-        ['fee-s8', 's-8', 'term-fall-2025', 'ACC-STU-008', 'Tuition & STEM Practical Fee', 45000.00, 45000.00, 0.00, 'CLEARED', '2026-09-15'],
-        ['fee-s9', 's-9', 'term-fall-2025', 'ACC-STU-009', 'Full Boarding & Honors Program', 55000.00, 25000.00, 30000.00, 'PARTIAL', '2026-09-15'],
-        ['fee-s10', 's-10', 'term-fall-2025', 'ACC-STU-010', 'Tuition & Computer Science Labs', 44000.00, 0.00, 44000.00, 'PENDING', '2026-09-15'],
-      ];
+/* ================================================================== */
+/* Demo school                                                          */
+/* ================================================================== */
 
-      for (const fa of feeAccounts) {
-        await pglite.query(
-          `INSERT INTO student_fee_accounts (id, student_id, term_id, account_number, fee_structure_name, total_billed, amount_paid, balance, status, due_date)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10);`,
-          fa
-        );
-      }
+/** Deterministic pseudo-random generator so the demo looks the same every time. */
+function rng(seed: number) {
+  return () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+}
 
-      // Parent to Student mapping (e.g. Carlos Martinez is parent of Sophia Martinez s-1)
-      const parents = [
-        ['ps-1', 'usr-parent-01', 'Carlos Martinez', 'carlos.martinez@gmail.com', '254708374149', 's-1', 'Father'],
-        ['ps-2', 'usr-parent-02', 'Li Wei Chen', 'li.chen@outlook.com', '254712345678', 's-2', 'Mother'],
-        ['ps-3', 'usr-parent-03', 'Sean O\'Connor', 'sean.oconnor@gmail.com', '254722998877', 's-4', 'Father'],
-      ];
+const FIRST_GIRLS = ['Amani', 'Wanjiru', 'Achieng', 'Nekesa', 'Faith', 'Mercy', 'Joy', 'Grace', 'Imani', 'Zawadi', 'Neema', 'Akinyi', 'Chebet', 'Njeri', 'Halima', 'Sophia', 'Lulu', 'Esther', 'Precious', 'Abigail'];
+const FIRST_BOYS = ['Brian', 'Kevin', 'Otieno', 'Kipchoge', 'Baraka', 'Juma', 'Daniel', 'Ian', 'Collins', 'Mwangi', 'Tevin', 'Hassan', 'Elijah', 'Ryan', 'Samuel', 'Alexander', 'Victor', 'Felix', 'Dennis', 'Liam'];
+const SURNAMES = ['Kamau', 'Odhiambo', 'Wambui', 'Mutua', 'Chepkoech', 'Omondi', 'Kariuki', 'Njoroge', 'Wekesa', 'Achieng', 'Kiprotich', 'Mwende', 'Otieno', 'Ndungu', 'Barasa', 'Mohamed', 'Kilonzo', 'Nyambura', 'Makori', 'Chege'];
 
-      for (const p of parents) {
-        await pglite.query(
-          `INSERT INTO parent_students (id, parent_user_id, parent_name, parent_email, parent_phone, student_id, relationship)
-           VALUES ($1, $2, $3, $4, $5, $6, $7);`,
-          p
-        );
-      }
+async function insertMany(table: string, columns: string[], rows: any[][]) {
+  for (let i = 0; i < rows.length; i += 200) {
+    const chunk = rows.slice(i, i + 200);
+    const params: any[] = [];
+    const values = chunk.map((row) => `(${row.map((v) => (params.push(v), `$${params.length}`)).join(', ')})`);
+    await database.query(`INSERT INTO ${table} (${columns.join(', ')}) VALUES ${values.join(', ')} ON CONFLICT DO NOTHING;`, params);
+  }
+}
 
-      // Seed sample completed initial M-Pesa payments for history
-      const initialPayments = [
-        ['pay-init-01', 'ws_CO_240820251200001', '29115-3462001-1', 's-1', 'usr-parent-01', '254708374149', 20000.00, 'QK98XCV101', '20260820120000', 'COMPLETED', 0, 'The service request is processed successfully.'],
-        ['pay-init-02', 'ws_CO_240820251200002', '29115-3462002-1', 's-2', 'usr-parent-02', '254712345678', 55000.00, 'QK99ABZ202', '20260821093000', 'COMPLETED', 0, 'The service request is processed successfully.'],
-        ['pay-init-03', 'ws_CO_240820251200003', '29115-3462003-1', 's-3', 'usr-parent-03', '254722998877', 10000.00, 'QK99PLM303', '20260822141500', 'COMPLETED', 0, 'The service request is processed successfully.'],
-      ];
+const iso = (d: Date) => d.toISOString().slice(0, 10);
 
-      for (const pay of initialPayments) {
-        await pglite.query(
-          `INSERT INTO payments (id, checkout_request_id, merchant_request_id, student_id, parent_id, parent_phone, amount, mpesa_receipt_number, transaction_date, status, result_code, result_desc)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12);`,
-          pay
-        );
+/** Recent school days (Mon–Fri), most recent last. */
+function schoolDays(count: number) {
+  const days: string[] = [];
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
+  while (days.length < count) {
+    const w = d.getDay();
+    if (w !== 0 && w !== 6) days.unshift(iso(d));
+    d.setDate(d.getDate() - 1);
+  }
+  return days;
+}
+
+async function seedDemoSchool() {
+  const existing = await database.query<{ n: string }>('SELECT COUNT(*) AS n FROM students;');
+  if (Number(existing.rows[0].n) > 0) return;
+
+  console.log('[Seed] Creating the Greenfield Academy demo school…');
+  const random = rng(20260115);
+  const pick = <T,>(list: T[]) => list[Math.floor(random() * list.length)];
+  const year = new Date().getFullYear();
+
+  await saveSettings({
+    school_name: 'Greenfield Academy',
+    motto: 'Learn · Excel · Grow',
+    address: 'Off Ngong Road, P.O. Box 12345-00100, Nairobi',
+    phone: '+254 700 123 456',
+    email: 'office@greenfield.edu',
+    website: 'https://greenfield.edu',
+    curriculum: 'CBC',
+    currency: 'KES',
+    mpesa_paybill: '522522 · Account: admission number',
+    bank_details: 'KCB Bank, Account 1234567890, Branch: Kilimani',
+    admissions_open: true,
+  });
+
+  /* ---------- calendar ---------- */
+  await database.query(
+    `INSERT INTO academic_years (id, name, start_date, end_date, is_current) VALUES ('ay-demo', $1, $2, $3, TRUE);`,
+    [String(year), `${year}-01-06`, `${year}-11-28`]
+  );
+  const month = new Date().getMonth();
+  const terms: Array<[string, string, string, string]> = [
+    ['term-1', `Term 1 ${year}`, `${year}-01-06`, `${year}-04-04`],
+    ['term-2', `Term 2 ${year}`, `${year}-04-28`, `${year}-08-01`],
+    ['term-3', `Term 3 ${year}`, `${year}-08-25`, `${year}-11-28`],
+  ];
+  const activeTerm = terms[month < 4 ? 0 : month < 8 ? 1 : 2][0];
+  for (const [id, name, start, end] of terms) {
+    await database.query(
+      `INSERT INTO terms (id, name, academic_year, academic_year_id, start_date, end_date, is_active) VALUES ($1, $2, $3, 'ay-demo', $4, $5, $6);`,
+      [id, name, String(year), start, end, id === activeTerm]
+    );
+  }
+
+  /* ---------- subjects & periods ---------- */
+  const subjects: Array<[string, string, string, string]> = [
+    ['sub-mat', 'MAT', 'Mathematics', 'Mathematics'],
+    ['sub-eng', 'ENG', 'English', 'Languages'],
+    ['sub-kis', 'KIS', 'Kiswahili', 'Languages'],
+    ['sub-sci', 'SCI', 'Integrated Science', 'Sciences'],
+    ['sub-sst', 'SST', 'Social Studies', 'Humanities'],
+    ['sub-pts', 'PTS', 'Pre-Technical Studies', 'Technical'],
+    ['sub-agr', 'AGR', 'Agriculture & Nutrition', 'Applied Sciences'],
+    ['sub-cre', 'CRE', 'Religious Education', 'Humanities'],
+    ['sub-cas', 'CAS', 'Creative Arts & Sports', 'Creative Arts'],
+    ['sub-cmp', 'CMP', 'Computer Science', 'Technology'],
+  ];
+  await insertMany('subjects', ['id', 'code', 'name', 'department', 'curriculum_type'], subjects.map((s) => [...s, 'both']));
+
+  const periods: Array<[string, string, string, boolean]> = [
+    ['Lesson 1', '08:00', '08:40', false],
+    ['Lesson 2', '08:40', '09:20', false],
+    ['Short break', '09:20', '09:30', true],
+    ['Lesson 3', '09:30', '10:10', false],
+    ['Lesson 4', '10:10', '10:50', false],
+    ['Tea break', '10:50', '11:20', true],
+    ['Lesson 5', '11:20', '12:00', false],
+    ['Lesson 6', '12:00', '12:40', false],
+    ['Lunch', '12:40', '14:00', true],
+    ['Lesson 7', '14:00', '14:40', false],
+    ['Lesson 8', '14:40', '15:20', false],
+  ];
+  await insertMany(
+    'timetable_periods',
+    ['id', 'name', 'start_time', 'end_time', 'is_break', 'sort_order'],
+    periods.map((p, i) => [`per-${i + 1}`, ...p, i])
+  );
+
+  /* ---------- users & staff ---------- */
+  const hash = (p: string) => bcrypt.hashSync(p, 10);
+  const adminPass = hash('Admin@2026!');
+  const teacherPass = hash('Teacher@2026!');
+  const parentPass = hash('Parent@2026!');
+  const studentPass = hash('Student@2026!');
+  const financePass = hash('Finance@2026!');
+
+  const users: any[][] = [
+    ['usr-admin-01', 'admin@greenfield.edu', adminPass, 'Arthur', 'Pendelton', 'admin'],
+    ['usr-admin-02', 'principal@greenfield.edu', adminPass, 'Jeremiah', 'Thorne', 'principal'],
+    ['usr-teacher-01', 'e.vance@greenfield.edu', teacherPass, 'Eleanor', 'Vance', 'teacher'],
+    ['usr-teacher-02', 'm.thorne@greenfield.edu', teacherPass, 'Marcus', 'Thorne', 'teacher'],
+    ['usr-bursar-01', 'bursar@greenfield.edu', financePass, 'Ruth', 'Wairimu', 'accountant'],
+    ['usr-parent-01', 'carlos.martinez@gmail.com', parentPass, 'Carlos', 'Martinez', 'parent'],
+    ['usr-parent-02', 'li.chen@outlook.com', parentPass, 'Li Wei', 'Chen', 'parent'],
+    ['usr-student-01', 's.martinez@greenfield.edu', studentPass, 'Sophia', 'Martinez', 'student'],
+    ['usr-student-02', 'a.chen@greenfield.edu', studentPass, 'Alexander', 'Chen', 'student'],
+  ];
+  await insertMany(
+    'users',
+    ['id', 'school_id', 'email', 'password_hash', 'first_name', 'last_name', 'role', 'status'],
+    users.map((u) => [u[0], DEMO_SCHOOL_ID, u[1], u[2], u[3], u[4], u[5], 'active'])
+  );
+
+  const staff: Array<[string, string | null, string, string, string, string, string, string, string]> = [
+    // id, user_id, staff no, first, last, gender, type, job title, department
+    ['tch-01', 'usr-teacher-01', 'STF-001', 'Eleanor', 'Vance', 'female', 'teaching', 'Head of Sciences', 'Sciences'],
+    ['tch-02', 'usr-teacher-02', 'STF-002', 'Marcus', 'Thorne', 'male', 'teaching', 'Teacher', 'Mathematics'],
+    ['tch-03', null, 'STF-003', 'Esther', 'Njoki', 'female', 'teaching', 'Teacher', 'Languages'],
+    ['tch-04', null, 'STF-004', 'Peter', 'Ouma', 'male', 'teaching', 'Teacher', 'Languages'],
+    ['tch-05', null, 'STF-005', 'Joyce', 'Mutiso', 'female', 'teaching', 'Teacher', 'Humanities'],
+    ['tch-06', null, 'STF-006', 'Samuel', 'Kibet', 'male', 'teaching', 'Teacher', 'Technical'],
+    ['tch-07', null, 'STF-007', 'Agnes', 'Wanjala', 'female', 'teaching', 'Teacher', 'Applied Sciences'],
+    ['tch-08', null, 'STF-008', 'David', 'Mwangi', 'male', 'teaching', 'Teacher', 'Technology'],
+    ['tch-09', null, 'STF-009', 'Lilian', 'Atieno', 'female', 'teaching', 'Teacher', 'Creative Arts'],
+    ['stf-10', 'usr-bursar-01', 'STF-010', 'Ruth', 'Wairimu', 'female', 'non_teaching', 'Bursar', 'Finance'],
+    ['stf-11', null, 'STF-011', 'Joseph', 'Kiplagat', 'male', 'non_teaching', 'Librarian', 'Library'],
+    ['stf-12', null, 'STF-012', 'Nancy', 'Moraa', 'female', 'non_teaching', 'School Nurse', 'Health'],
+    ['stf-13', null, 'STF-013', 'John', 'Mbugua', 'male', 'non_teaching', 'Driver', 'Transport'],
+  ];
+  await insertMany(
+    'teachers',
+    ['id', 'user_id', 'staff_id', 'first_name', 'last_name', 'gender', 'staff_type', 'job_title', 'department', 'email', 'phone', 'employment_type', 'date_joined', 'status', 'tsc_number', 'basic_salary'],
+    staff.map((s, i) => [
+      ...s,
+      `${s[3].toLowerCase()}.${s[4].toLowerCase()}@greenfield.edu`,
+      `+254 7${String(10 + i).padStart(2, '0')} ${String(100000 + i * 7919).slice(0, 3)} ${String(100 + i * 37).slice(0, 3)}`,
+      i < 9 ? 'permanent' : 'contract',
+      `${year - 1 - (i % 6)}-01-0${(i % 8) + 1}`,
+      'active',
+      s[6] === 'teaching' ? `TSC-${540000 + i * 131}` : null,
+      s[6] === 'teaching' ? 68000 + i * 2500 : 42000 + i * 1000,
+    ])
+  );
+  // Match staff logins to the demo users' emails.
+  await database.query(`UPDATE teachers t SET email = u.email FROM users u WHERE t.user_id = u.id;`);
+
+  /* ---------- classes ---------- */
+  const classes: Array<[string, string, string, string, string, string]> = [
+    ['cls-7e', 'G7-EAST', 'Grade 7 East', 'Grade 7', 'East', 'tch-01'],
+    ['cls-7w', 'G7-WEST', 'Grade 7 West', 'Grade 7', 'West', 'tch-03'],
+    ['cls-8e', 'G8-EAST', 'Grade 8 East', 'Grade 8', 'East', 'tch-02'],
+    ['cls-8w', 'G8-WEST', 'Grade 8 West', 'Grade 8', 'West', 'tch-05'],
+    ['cls-9e', 'G9-EAST', 'Grade 9 East', 'Grade 9', 'East', 'tch-04'],
+    ['cls-9w', 'G9-WEST', 'Grade 9 West', 'Grade 9', 'West', 'tch-06'],
+  ];
+  await insertMany(
+    'classes',
+    ['id', 'code', 'title', 'grade', 'stream', 'class_teacher_id', 'room', 'capacity'],
+    classes.map((c, i) => [...c, `Room ${101 + i}`, 40])
+  );
+
+  // Teaching assignments: specialist teachers across all classes.
+  const subjectTeacher: Record<string, string> = {
+    'sub-mat': 'tch-02', 'sub-eng': 'tch-04', 'sub-kis': 'tch-03', 'sub-sci': 'tch-01', 'sub-sst': 'tch-05',
+    'sub-pts': 'tch-06', 'sub-agr': 'tch-07', 'sub-cre': 'tch-05', 'sub-cas': 'tch-09', 'sub-cmp': 'tch-08',
+  };
+  const assignments: any[][] = [];
+  for (const [classId] of classes) {
+    for (const [subjectId] of subjects) {
+      assignments.push([`ta-${classId}-${subjectId}`, subjectTeacher[subjectId], classId, subjectId, String(year), activeTerm, true]);
+    }
+  }
+  await insertMany('teacher_assignments', ['id', 'teacher_id', 'class_id', 'subject_id', 'academic_year', 'term_id', 'is_active'], assignments);
+
+  // Timetable: rotate subjects through lesson periods, avoiding teacher clashes.
+  const lessonPeriods = periods.map((p, i) => ({ id: `per-${i + 1}`, isBreak: p[3] })).filter((p) => !p.isBreak);
+  const entries: any[][] = [];
+  const busy = new Set<string>();
+  for (const [ci, [classId]] of classes.entries()) {
+    for (let day = 1; day <= 5; day++) {
+      for (const [pi, period] of lessonPeriods.entries()) {
+        for (let attempt = 0; attempt < subjects.length; attempt++) {
+          const subject = subjects[(ci + day * 3 + pi + attempt) % subjects.length][0];
+          const teacher = subjectTeacher[subject];
+          const key = `${teacher}-${day}-${period.id}`;
+          if (busy.has(key)) continue;
+          busy.add(key);
+          entries.push([`tte-${classId}-${day}-${period.id}`, classId, day, period.id, subject, teacher, null]);
+          break;
+        }
       }
     }
-  } catch (err) {
-    console.error('Error seeding fee accounts and parents:', err);
   }
-}
+  await insertMany('timetable_entries', ['id', 'class_id', 'day_of_week', 'period_id', 'subject_id', 'teacher_id', 'room'], entries);
 
-async function seedSubjectsAndAssessments() {
-  const subRes = await pglite.query<{ count: string }>('SELECT COUNT(*) as count FROM subjects');
-  if (Number(subRes.rows[0]?.count || 0) === 0) {
-    await pglite.query(`
-      INSERT INTO subjects (id, code, name, department, curriculum_type) VALUES
-      ('sub-phy', 'PHY-101', 'Physics & Physical Science', 'Sciences', 'both'),
-      ('sub-math', 'MATH-201', 'Integrated Mathematics', 'Mathematics', 'both'),
-      ('sub-cs', 'CS-101', 'Computer Science & Computational Thinking', 'Technology', 'both'),
-      ('sub-eng', 'ENG-101', 'English Language & Literary Arts', 'Languages', 'both'),
-      ('sub-agr', 'AGR-101', 'Agriculture & Environmental Nutrition', 'Applied Sciences', 'cbc'),
-      ('sub-kis', 'KIS-101', 'Kiswahili na Mawasiliano', 'Languages', 'both')
-      ON CONFLICT (code) DO NOTHING;
-    `);
-  }
+  /* ---------- students & guardians ---------- */
+  const studentRows: any[][] = [];
+  const guardianRows: any[][] = [];
+  const links: any[][] = [];
+  let admission = 1;
 
-  const asmRes = await pglite.query<{ count: string }>('SELECT COUNT(*) as count FROM assessments');
-  if (Number(asmRes.rows[0]?.count || 0) === 0) {
-    await pglite.query(`
-      INSERT INTO assessments (id, title, class_id, subject_id, term_id, assessment_type, evaluation_system, max_score, weightage, strand_name, sub_strand, due_date, instructions) VALUES
-      ('asm-1', 'Mechanics & Dynamics CAT 1', 'c-1', 'sub-phy', 'term-fall-2025', 'CAT_1', 'numeric', 100.00, 20.00, 'Classical Mechanics', 'Newtonian Laws', '2026-09-12', 'Complete the Newtonian mechanics problem set showing all free-body diagrams, tensor equations, and dimensional checks.'),
-      ('asm-2', 'Kinematics & Vectors Practical', 'c-1', 'sub-phy', 'term-fall-2025', 'STRAND_EVALUATION', 'cbc', 100.00, 30.00, 'Physical Sciences & Experimentation', 'Measurement & Precision Lab', '2026-09-15', 'Submit the comprehensive laboratory report on velocity vectors and kinematic acceleration curves, including uncertainty calculations.'),
-      ('asm-3', 'Algorithm Design & Trees Assessment', 'c-2', 'sub-cs', 'term-fall-2025', 'CAT_1', 'numeric', 100.00, 25.00, 'Computing & Logic', 'Graph Theory & Data Structures', '2026-09-10', 'Implement binary search trees, AVL rebalancing, and graph traversal algorithms in Python or TypeScript with unit tests.'),
-      ('asm-4', 'Computational Problem Solving Task', 'c-2', 'sub-cs', 'term-fall-2025', 'STRAND_EVALUATION', 'cbc', 100.00, 35.00, 'Digital Literacy & Innovation', 'Software System Design', '2026-09-18', 'Produce a detailed software architectural specification for a distributed school portal microservice with class diagrams.'),
-      ('asm-5', 'Rotational Dynamics & Torque Problem Set', 'c-1', 'sub-phy', 'term-fall-2025', 'HOMEWORK', 'numeric', 50.00, 15.00, 'Rotational Mechanics', 'Angular Momentum & Inertia', '2026-09-20', 'Solve analytical torque problems for spinning disc systems and gyroscopic precessions with complete mathematical proofs.'),
-      ('asm-6', 'Dynamic Programming & Memoization Lab Task', 'c-2', 'sub-cs', 'term-fall-2025', 'PRACTICAL_TASK', 'cbc', 50.00, 20.00, 'Algorithmic Optimization', 'Recursion & Memoization', '2026-09-22', 'Construct an optimal solution for the 0/1 Knapsack problem with dynamic programming matrix tabulation and asymptotic runtime analysis.')
-      ON CONFLICT (id) DO NOTHING;
-    `);
-  } else {
-    // Ensure due_date and instructions are populated for existing rows
-    await pglite.query(`
-      UPDATE assessments SET 
-        due_date = COALESCE(due_date, '2026-09-15'),
-        instructions = COALESCE(instructions, 'Complete the assigned exercises and submit your solution documentation before the deadline.')
-      WHERE due_date IS NULL OR instructions IS NULL;
-    `);
-
-    // Insert asm-5 and asm-6 if not yet created
-    await pglite.query(`
-      INSERT INTO assessments (id, title, class_id, subject_id, term_id, assessment_type, evaluation_system, max_score, weightage, strand_name, sub_strand, due_date, instructions) VALUES
-      ('asm-5', 'Rotational Dynamics & Torque Problem Set', 'c-1', 'sub-phy', 'term-fall-2025', 'HOMEWORK', 'numeric', 50.00, 15.00, 'Rotational Mechanics', 'Angular Momentum & Inertia', '2026-09-20', 'Solve analytical torque problems for spinning disc systems and gyroscopic precessions with complete mathematical proofs.'),
-      ('asm-6', 'Dynamic Programming & Memoization Lab Task', 'c-2', 'sub-cs', 'term-fall-2025', 'PRACTICAL_TASK', 'cbc', 50.00, 20.00, 'Algorithmic Optimization', 'Recursion & Memoization', '2026-09-22', 'Construct an optimal solution for the 0/1 Knapsack problem with dynamic programming matrix tabulation and asymptotic runtime analysis.')
-      ON CONFLICT (id) DO NOTHING;
-    `);
+  // Named demo families first, so the demo parent/student logins have data.
+  const named = [
+    { id: 's-1', first: 'Sophia', last: 'Martinez', gender: 'female', cls: 'cls-8e', user: 'usr-student-01', guardian: 'gdn-01' },
+    { id: 's-2', first: 'Alexander', last: 'Chen', gender: 'male', cls: 'cls-9e', user: 'usr-student-02', guardian: 'gdn-02' },
+    { id: 's-3', first: 'Lucas', last: 'Martinez', gender: 'male', cls: 'cls-7w', user: null, guardian: 'gdn-01' },
+  ];
+  guardianRows.push(
+    ['gdn-01', 'Carlos', 'Martinez', '+254 708 374 149', 'carlos.martinez@gmail.com', 'ID-88991122', 'Civil Engineer', 'usr-parent-01'],
+    ['gdn-02', 'Li Wei', 'Chen', '+254 712 345 678', 'li.chen@outlook.com', 'ID-44556677', 'Financial Analyst', 'usr-parent-02']
+  );
+  for (const n of named) {
+    const grade = classes.find((c) => c[0] === n.cls)!;
+    studentRows.push([
+      n.id, `ADM-${year - 2}-${String(admission++).padStart(4, '0')}`, n.first, n.last, n.gender, n.cls, grade[3], grade[4],
+      `${year - 13 - Number(grade[3].slice(-1)) + 7}-0${(admission % 9) + 1}-1${admission % 9}`, `${year - 2}-01-10`, 'active',
+      n.user, n.gender === 'female' ? 'boarder' : 'day', `UPI${700000 + admission}`,
+    ]);
+    links.push([n.id, n.guardian, n.guardian === 'gdn-01' ? 'Father' : 'Mother', true]);
   }
 
-  // Seed sample assignment submissions
-  const subCountRes = await pglite.query<{ count: string }>('SELECT COUNT(*) as count FROM assignment_submissions');
-  if (Number(subCountRes.rows[0]?.count || 0) === 0) {
-    await pglite.query(`
-      INSERT INTO assignment_submissions (id, assessment_id, student_id, submission_text, file_name, file_size, external_link, comments, status) VALUES
-      ('sub-1', 'asm-1', 's-1', 'Detailed solutions to mechanics CAT 1 including tension vector calculations and free-body graphs.', 'Sophia_Martinez_Mechanics_CAT1.pdf', '1.8 MB', 'https://github.com/greenfield-stem/mechanics-solutions', 'Completed all 5 core questions and the bonus derivation.', 'graded'),
-      ('sub-2', 'asm-3', 's-1', 'Implemented BinarySearchTree with AVL rebalancing rotations and Dijkstra shortest path traversal algorithm.', 'sophia_algorithms_trees.ts', '45 KB', 'https://github.com/sophia-martinez/algorithms-trees', 'All unit test assertions passed successfully in ts-node test suite.', 'graded')
-      ON CONFLICT (assessment_id, student_id) DO NOTHING;
-    `);
+  let g = 3;
+  for (const [classId, , , grade, stream] of classes) {
+    const size = 22 + Math.floor(random() * 6);
+    for (let i = 0; i < size; i++) {
+      const gender = random() < 0.5 ? 'female' : 'male';
+      const first = pick(gender === 'female' ? FIRST_GIRLS : FIRST_BOYS);
+      const last = pick(SURNAMES);
+      const id = `s-${admission + 100}`;
+      const gradeNo = Number(grade.slice(-1));
+      studentRows.push([
+        id, `ADM-${year - (gradeNo - 6)}-${String(admission++).padStart(4, '0')}`, first, last, gender, classId, grade, stream,
+        `${year - gradeNo - 6}-${String(1 + Math.floor(random() * 12)).padStart(2, '0')}-${String(1 + Math.floor(random() * 27)).padStart(2, '0')}`,
+        `${year - (gradeNo - 6)}-01-${String(6 + Math.floor(random() * 20)).padStart(2, '0')}`, 'active', null,
+        random() < 0.3 ? 'boarder' : 'day', `UPI${700000 + admission}`,
+      ]);
+      const guardianId = `gdn-${String(g++).padStart(3, '0')}`;
+      const parentFirst = pick(random() < 0.5 ? FIRST_GIRLS : FIRST_BOYS);
+      guardianRows.push([
+        guardianId, parentFirst, last, `+254 7${String(Math.floor(random() * 90) + 10)} ${String(Math.floor(random() * 900) + 100)} ${String(Math.floor(random() * 900) + 100)}`,
+        random() < 0.6 ? `${parentFirst.toLowerCase()}.${last.toLowerCase()}${g}@example.com` : null, null, null, null,
+      ]);
+      links.push([id, guardianId, random() < 0.5 ? 'Mother' : 'Father', true]);
+    }
   }
+  await insertMany(
+    'students',
+    ['id', 'student_id', 'first_name', 'last_name', 'gender', 'class_id', 'grade', 'section', 'date_of_birth', 'admission_date', 'status', 'user_id', 'boarding_status', 'upi_number'],
+    studentRows
+  );
+  await insertMany('guardians', ['id', 'first_name', 'last_name', 'phone', 'email', 'national_id', 'occupation', 'user_id'], guardianRows);
+  await insertMany('student_guardians', ['student_id', 'guardian_id', 'relationship', 'is_primary'], links);
+  await database.query(
+    `UPDATE students s SET guardian_name = g.first_name || ' ' || g.last_name, guardian_phone = g.phone
+     FROM student_guardians sg JOIN guardians g ON g.id = sg.guardian_id WHERE sg.student_id = s.id AND sg.is_primary;`
+  );
+  await database.query(`UPDATE students SET allergies = 'Peanuts', blood_group = 'O+' WHERE id = 's-1';`);
 
-  // Seed initial results if empty
-  const resultsCountRes = await pglite.query<{ count: string }>('SELECT COUNT(*) as count FROM results');
-  if (Number(resultsCountRes.rows[0]?.count || 0) === 0) {
-    await pglite.query(`
-      INSERT INTO results (id, assessment_id, student_id, class_id, subject_id, term_id, evaluation_system, raw_score, percentage, grade_letter, cbc_rating, teacher_comment) VALUES
-      ('res-1', 'asm-1', 's-1', 'c-1', 'sub-phy', 'term-fall-2025', 'numeric', 94.00, 94.00, 'A', 'EE', 'Exceptional grasp of kinematic vectors and theoretical principles.'),
-      ('res-2', 'asm-2', 's-1', 'c-1', 'sub-phy', 'term-fall-2025', 'cbc', 92.00, 92.00, 'A', 'EE', 'Demonstrates rigorous lab precision and creative analytical problem-solving.'),
-      ('res-3', 'asm-3', 's-1', 'c-2', 'sub-cs', 'term-fall-2025', 'numeric', 96.00, 96.00, 'A', 'EE', 'Flawless algorithmic design and optimal time-complexity analyses.'),
-      ('res-4', 'asm-4', 's-1', 'c-2', 'sub-cs', 'term-fall-2025', 'cbc', 90.00, 90.00, 'A', 'EE', 'High innovation in systems architecture and modular code design.'),
-
-      ('res-5', 'asm-1', 's-2', 'c-1', 'sub-phy', 'term-fall-2025', 'numeric', 98.00, 98.00, 'A', 'EE', 'Mastery in advanced mechanics and calculus-based modeling.'),
-      ('res-6', 'asm-2', 's-2', 'c-1', 'sub-phy', 'term-fall-2025', 'cbc', 95.00, 95.00, 'A', 'EE', 'Exemplary leadership during collaborative experimental setups.'),
-
-      ('res-7', 'asm-1', 's-4', 'c-1', 'sub-phy', 'term-fall-2025', 'numeric', 78.00, 78.00, 'B+', 'ME', 'Steady improvement; recommended practice in rotational dynamics.'),
-      ('res-8', 'asm-2', 's-4', 'c-1', 'sub-phy', 'term-fall-2025', 'cbc', 82.00, 82.00, 'A-', 'ME', 'Good laboratory rigor; detailed observational summaries.')
-      ON CONFLICT (assessment_id, student_id, term_id) DO NOTHING;
-    `);
+  const studentsByClass = new Map<string, string[]>();
+  for (const row of studentRows) {
+    const list = studentsByClass.get(row[5]) || [];
+    list.push(row[0]);
+    studentsByClass.set(row[5], list);
   }
+  const ability = new Map(studentRows.map((r) => [r[0], 45 + random() * 45]));
+  ability.set('s-1', 86);
+  ability.set('s-2', 91);
 
-  // Seed initial attendance entries for Sophia Martinez (s-1) if empty
-  const attCountRes = await pglite.query<{ count: string }>('SELECT COUNT(*) as count FROM attendance');
-  if (Number(attCountRes.rows[0]?.count || 0) === 0) {
-    await pglite.query(`
-      INSERT INTO attendance (id, student_id, class_id, term_id, date, status, remarks) VALUES
-      ('att-s1-01', 's-1', 'c-1', 'term-fall-2025', '2026-08-20', 'present', 'On time'),
-      ('att-s1-02', 's-1', 'c-1', 'term-fall-2025', '2026-08-21', 'present', 'On time'),
-      ('att-s1-03', 's-1', 'c-1', 'term-fall-2025', '2026-08-24', 'present', 'Participated actively'),
-      ('att-s1-04', 's-1', 'c-1', 'term-fall-2025', '2026-08-25', 'present', 'On time'),
-      ('att-s1-05', 's-1', 'c-1', 'term-fall-2025', '2026-08-26', 'present', 'On time'),
-      ('att-s1-06', 's-1', 'c-1', 'term-fall-2025', '2026-08-27', 'late', 'Medical clinic appointment')
-      ON CONFLICT (student_id, date, class_id) DO NOTHING;
-    `);
-  }
-}
-
-async function seedInitialData() {
-  const termsRes = await pglite.query<{ count: string }>('SELECT COUNT(*) as count FROM terms');
-  if (Number(termsRes.rows[0]?.count || 0) > 0) {
-    return;
-  }
-
-  // Seed Terms
-  await pglite.query(`
-    INSERT INTO terms (id, name, academic_year, is_active) VALUES
-    ('term-fall-2025', 'Fall Term 2025', '2025-2026', true),
-    ('term-spring-2026', 'Spring Term 2026', '2025-2026', false);
-  `);
-
-  // Seed Classes
-  await pglite.query(`
-    INSERT INTO classes (id, code, title, grade, instructor, room, schedule, capacity) VALUES
-    ('c-1', 'PHY-301', 'AP Physics C: Mechanics', 'Grade 11-12', 'Dr. Eleanor Vance', 'Lab B-204', 'Mon, Wed, Fri 09:00 - 10:15 AM', 30),
-    ('c-2', 'CS-201', 'Data Structures & Algorithms', 'Grade 10-12', 'Sarah Lindqvist', 'Tech Hub 102', 'Tue, Thu 10:30 - 12:00 PM', 32),
-    ('c-3', 'LIT-402', 'Comparative Literature Seminar', 'Grade 12', 'Prof. Jonathan Hayes', 'Hall A-110', 'Mon, Wed 01:15 - 02:45 PM', 25),
-    ('c-4', 'BIO-101', 'Foundations of Biology', 'Grade 9-10', 'Dr. Marcus Thorne', 'Lab B-108', 'Tue, Thu, Fri 08:30 - 09:45 AM', 30);
-  `);
-
-  // Seed Students
-  await pglite.query(`
-    INSERT INTO students (id, student_id, first_name, last_name, grade, section, email, guardian_name, guardian_phone, avatar_url, gpa) VALUES
-    ('s-1', 'STU-2024-001', 'Sophia', 'Martinez', 'Grade 11', 'Section A (STEM)', 's.martinez@greenfield.edu', 'Carlos Martinez', '+1 (555) 234-8901', 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80', 3.94),
-    ('s-2', 'STU-2024-002', 'Alexander', 'Chen', 'Grade 12', 'Section B (Honors)', 'a.chen@greenfield.edu', 'Li Wei Chen', '+1 (555) 345-6712', 'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?w=150&auto=format&fit=crop&q=80', 4.00),
-    ('s-3', 'STU-2024-003', 'Amara', 'Okafor', 'Grade 10', 'Section C (Arts)', 'a.okafor@greenfield.edu', 'Ngozi Okafor', '+1 (555) 890-1234', 'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=150&auto=format&fit=crop&q=80', 3.82),
-    ('s-4', 'STU-2024-004', 'Liam', 'O''Connor', 'Grade 11', 'Section A (STEM)', 'l.oconnor@greenfield.edu', 'Sean O''Connor', '+1 (555) 432-1098', 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80', 3.65),
-    ('s-5', 'STU-2024-005', 'Elena', 'Rostova', 'Grade 9', 'Section A (General)', 'e.rostova@greenfield.edu', 'Dmitri Rostov', '+1 (555) 678-9012', 'https://images.unsplash.com/photo-1524504388940-b1c1722653e1?w=150&auto=format&fit=crop&q=80', 3.91),
-    ('s-6', 'STU-2024-006', 'Marcus', 'Vance', 'Grade 12', 'Section A (Humanities)', 'm.vance@greenfield.edu', 'Rachel Vance', '+1 (555) 912-3456', 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=150&auto=format&fit=crop&q=80', 3.42),
-    ('s-7', 'STU-2024-007', 'Chloe', 'Dubois', 'Grade 10', 'Section B (Science)', 'c.dubois@greenfield.edu', 'Henri Dubois', '+1 (555) 789-0123', 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=150&auto=format&fit=crop&q=80', 3.88),
-    ('s-8', 'STU-2024-008', 'David', 'Kim', 'Grade 11', 'Section A (STEM)', 'd.kim@greenfield.edu', 'Min-jun Kim', '+1 (555) 654-3210', 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=150&auto=format&fit=crop&q=80', 3.97),
-    ('s-9', 'STU-2024-009', 'Aaliyah', 'Patel', 'Grade 12', 'Section B (Honors)', 'a.patel@greenfield.edu', 'Dev Patel', '+1 (555) 789-4321', 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=150&auto=format&fit=crop&q=80', 3.89),
-    ('s-10', 'STU-2024-010', 'Lucas', 'Silva', 'Grade 10', 'Section A (STEM)', 'l.silva@greenfield.edu', 'Mateo Silva', '+1 (555) 890-5678', 'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?w=150&auto=format&fit=crop&q=80', 3.76);
-  `);
-
-  // Seed Enrollments
-  await pglite.query(`
-    INSERT INTO enrollments (id, class_id, student_id) VALUES
-    ('en-1', 'c-1', 's-1'),
-    ('en-2', 'c-1', 's-2'),
-    ('en-3', 'c-1', 's-4'),
-    ('en-4', 'c-1', 's-6'),
-    ('en-5', 'c-1', 's-8'),
-    ('en-6', 'c-1', 's-9'),
-
-    ('en-7', 'c-2', 's-1'),
-    ('en-8', 'c-2', 's-3'),
-    ('en-9', 'c-2', 's-4'),
-    ('en-10', 'c-2', 's-7'),
-    ('en-11', 'c-2', 's-8'),
-    ('en-12', 'c-2', 's-10'),
-
-    ('en-13', 'c-3', 's-2'),
-    ('en-14', 'c-3', 's-3'),
-    ('en-15', 'c-3', 's-5'),
-    ('en-16', 'c-3', 's-6'),
-    ('en-17', 'c-3', 's-9'),
-
-    ('en-18', 'c-4', 's-3'),
-    ('en-19', 'c-4', 's-5'),
-    ('en-20', 'c-4', 's-7'),
-    ('en-21', 'c-4', 's-10');
-  `);
-
-  // Seed Subjects / Learning Areas
-  await pglite.query(`
-    INSERT INTO subjects (id, code, name, department, curriculum_type) VALUES
-    ('sub-phy', 'PHY-101', 'Physics & Physical Science', 'Sciences', 'both'),
-    ('sub-math', 'MATH-201', 'Integrated Mathematics', 'Mathematics', 'both'),
-    ('sub-cs', 'CS-101', 'Computer Science & Computational Thinking', 'Technology', 'both'),
-    ('sub-eng', 'ENG-101', 'English Language & Literary Arts', 'Languages', 'both'),
-    ('sub-agr', 'AGR-101', 'Agriculture & Environmental Nutrition', 'Applied Sciences', 'cbc'),
-    ('sub-kis', 'KIS-101', 'Kiswahili na Mawasiliano', 'Languages', 'both')
-    ON CONFLICT (code) DO NOTHING;
-  `);
-
-  // Seed Initial Assessments for standard classes
-  await pglite.query(`
-    INSERT INTO assessments (id, title, class_id, subject_id, term_id, assessment_type, evaluation_system, max_score, weightage, strand_name, sub_strand) VALUES
-    ('asm-1', 'Mechanics & Dynamics CAT 1', 'c-1', 'sub-phy', 'term-fall-2025', 'CAT_1', 'numeric', 100.00, 20.00, 'Classical Mechanics', 'Newtonian Laws'),
-    ('asm-2', 'Kinematics & Vectors Practical', 'c-1', 'sub-phy', 'term-fall-2025', 'STRAND_EVALUATION', 'cbc', 100.00, 30.00, 'Physical Sciences & Experimentation', 'Measurement & Precision Lab'),
-    ('asm-3', 'Algorithm Design & Trees Assessment', 'c-2', 'sub-cs', 'term-fall-2025', 'CAT_1', 'numeric', 100.00, 25.00, 'Computing & Logic', 'Graph Theory & Data Structures'),
-    ('asm-4', 'Computational Problem Solving Task', 'c-2', 'sub-cs', 'term-fall-2025', 'STRAND_EVALUATION', 'cbc', 100.00, 35.00, 'Digital Literacy & Innovation', 'Software System Design')
-    ON CONFLICT (id) DO NOTHING;
-  `);
-}
-
-/**
- * Seeds initial authenticated users with bcrypt hashed passwords and secondary profile mappings
- */
-async function seedUsersAndProfiles(): Promise<void> {
-  try {
-    const userCountRes = await pglite.query<{ count: string }>('SELECT COUNT(*) as count FROM users');
-    if (Number(userCountRes.rows[0]?.count || 0) === 0) {
-      const salt = bcrypt.genSaltSync(10);
-      const defaultAdminPass = bcrypt.hashSync('Admin@2026!', salt);
-      const defaultTeacherPass = bcrypt.hashSync('Teacher@2026!', salt);
-      const defaultParentPass = bcrypt.hashSync('Parent@2026!', salt);
-      const defaultStudentPass = bcrypt.hashSync('Student@2026!', salt);
-
-      const users = [
-        ['usr-admin-01', 'SCH-KEN-2026-001', 'admin@greenfield.edu', defaultAdminPass, 'Arthur', 'Pendelton', 'admin', 'active'],
-        ['usr-admin-02', 'SCH-KEN-2026-001', 'principal@greenfield.edu', defaultAdminPass, 'Jeremiah', 'Thorne', 'principal', 'active'],
-        ['usr-teacher-01', 'SCH-KEN-2026-001', 'e.vance@greenfield.edu', defaultTeacherPass, 'Eleanor', 'Vance', 'teacher', 'active'],
-        ['usr-teacher-02', 'SCH-KEN-2026-001', 'm.thorne@greenfield.edu', defaultTeacherPass, 'Marcus', 'Thorne', 'teacher', 'active'],
-        ['usr-parent-01', 'SCH-KEN-2026-001', 'carlos.martinez@gmail.com', defaultParentPass, 'Carlos', 'Martinez', 'parent', 'active'],
-        ['usr-parent-02', 'SCH-KEN-2026-001', 'li.chen@outlook.com', defaultParentPass, 'Li Wei', 'Chen', 'parent', 'active'],
-        ['usr-student-01', 'SCH-KEN-2026-001', 's.martinez@greenfield.edu', defaultStudentPass, 'Sophia', 'Martinez', 'student', 'active'],
-        ['usr-student-02', 'SCH-KEN-2026-001', 'a.chen@greenfield.edu', defaultStudentPass, 'Alexander', 'Chen', 'student', 'active'],
-      ];
-
-      for (const u of users) {
-        await pglite.query(
-          `INSERT INTO users (id, school_id, email, password_hash, first_name, last_name, role, status)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-           ON CONFLICT (email) DO NOTHING;`,
-          u
-        );
-      }
-
-      // Link Secondary Teachers Profile
-      const teachers = [
-        ['tch-01', 'usr-teacher-01', 'STF-PHY-01', 'Physics & Classical Mechanics', 'Sciences', '+254 711 001122'],
-        ['tch-02', 'usr-teacher-02', 'STF-BIO-02', 'Biology & Ecology', 'Sciences', '+254 711 002233'],
-      ];
-      for (const t of teachers) {
-        await pglite.query(
-          `INSERT INTO teachers (id, user_id, staff_id, specialization, department, phone)
-           VALUES ($1, $2, $3, $4, $5, $6)
-           ON CONFLICT (id) DO NOTHING;`,
-          t
-        );
-      }
-
-      // Link Secondary Parents Profile
-      const parents = [
-        ['prt-01', 'usr-parent-01', 'ID-88991122', 'Civil Engineer', '+254 708 374149'],
-        ['prt-02', 'usr-parent-02', 'ID-44556677', 'Financial Analyst', '+254 712 345678'],
-      ];
-      for (const p of parents) {
-        await pglite.query(
-          `INSERT INTO parents (id, user_id, national_id, occupation, phone)
-           VALUES ($1, $2, $3, $4, $5)
-           ON CONFLICT (id) DO NOTHING;`,
-          p
-        );
-      }
-
-      // Link student secondary profile
-      await pglite.query(`UPDATE students SET user_id = 'usr-student-01' WHERE id = 's-1';`);
-      await pglite.query(`UPDATE students SET user_id = 'usr-student-02' WHERE id = 's-2';`);
-
-      // Update parent_students parent_id mapping
-      await pglite.query(`UPDATE parent_students SET parent_id = 'prt-01' WHERE parent_user_id = 'usr-parent-01';`);
-      await pglite.query(`UPDATE parent_students SET parent_id = 'prt-02' WHERE parent_user_id = 'usr-parent-02';`);
-
-      // Seed Teacher Subject & Class Assignments
-      const teacherAssignments = [
-        ['ta-01', 'tch-01', 'c-1', 'sub-phy', '2025-2026', 'term-fall-2025', true],
-        ['ta-02', 'tch-01', 'c-2', 'sub-cs', '2025-2026', 'term-fall-2025', true],
-        ['ta-03', 'tch-02', 'c-4', 'sub-agr', '2025-2026', 'term-fall-2025', true],
-      ];
-      for (const ta of teacherAssignments) {
-        await pglite.query(
-          `INSERT INTO teacher_assignments (id, teacher_id, class_id, subject_id, academic_year, term_id, is_active)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
-           ON CONFLICT (teacher_id, class_id, subject_id, term_id) DO NOTHING;`,
-          ta
-        );
+  /* ---------- attendance (last 15 school days) ---------- */
+  const attendanceRows: any[][] = [];
+  for (const date of schoolDays(15)) {
+    for (const [classId, ids] of studentsByClass) {
+      for (const id of ids) {
+        const r = random();
+        const status = r < 0.9 ? 'present' : r < 0.95 ? 'late' : r < 0.985 ? 'absent' : 'excused';
+        attendanceRows.push([`${classId}_${id}_${date}`, id, classId, activeTerm, date, status, null, 'Class teacher']);
       }
     }
-  } catch (err) {
-    console.error('Error seeding users and secondary profiles:', err);
   }
+  await insertMany('attendance', ['id', 'student_id', 'class_id', 'term_id', 'date', 'status', 'remarks', 'recorded_by'], attendanceRows);
+
+  /* ---------- assessments & results ---------- */
+  const assessmentRows: any[][] = [];
+  const resultRows: any[][] = [];
+  const scale = [
+    [80, 'A', 'EE'], [70, 'B', 'ME'], [55, 'C', 'ME'], [40, 'D', 'AE'], [0, 'E', 'BE'],
+  ] as const;
+  const band = (pct: number) => scale.find(([min]) => pct >= min)!;
+  for (const [classId] of classes) {
+    for (const [subjectId, , subjectName] of subjects.slice(0, 6)) {
+      for (const [type, title, weight] of [['CAT', 'Opener CAT', 30], ['MIDTERM', 'Mid-term exam', 70]] as const) {
+        const asmId = `asm-${classId}-${subjectId}-${type}`.toLowerCase();
+        assessmentRows.push([asmId, `${subjectName} ${title}`, classId, subjectId, activeTerm, type, 'numeric', 100, weight, subjectTeacher[subjectId]]);
+        for (const studentId of studentsByClass.get(classId) || []) {
+          const pct = Math.max(12, Math.min(99, Math.round(ability.get(studentId)! + (random() - 0.5) * 24)));
+          const [, letter, cbc] = band(pct);
+          resultRows.push([`res_${asmId}_${studentId}`, asmId, studentId, classId, subjectId, activeTerm, 'numeric', pct, pct, letter, cbc, null]);
+        }
+      }
+    }
+    // A homework task with a due date for the student portal.
+    assessmentRows.push([
+      `asm-${classId}-hw-sci`, 'Science project: water filtration model', classId, 'sub-sci', activeTerm, 'HOMEWORK', 'numeric', 50, 0, 'tch-01',
+    ]);
+  }
+  await insertMany(
+    'assessments',
+    ['id', 'title', 'class_id', 'subject_id', 'term_id', 'assessment_type', 'evaluation_system', 'max_score', 'weightage', 'created_by'],
+    assessmentRows
+  );
+  await database.query(
+    `UPDATE assessments SET due_date = $1, instructions = 'Build a simple water filter using sand, gravel and charcoal. Submit photos and a one-page report explaining each layer.'
+     WHERE assessment_type = 'HOMEWORK';`,
+    [iso(new Date(Date.now() + 7 * 86_400_000))]
+  );
+  await insertMany(
+    'results',
+    ['id', 'assessment_id', 'student_id', 'class_id', 'subject_id', 'term_id', 'evaluation_system', 'raw_score', 'percentage', 'grade_letter', 'cbc_rating', 'teacher_comment'],
+    resultRows
+  );
+
+  /* ---------- finance ---------- */
+  const feeItems: Array<[string, number]> = [['Tuition', 28000], ['Lunch programme', 9000], ['Activity & sports', 3500], ['ICT & library', 2500], ['Exam & assessment', 2000]];
+  const structures: Array<[string, string, string | null]> = [
+    ['fs-day', `Day scholar fees — ${terms.find((t) => t[0] === activeTerm)![1]}`, 'day'],
+    ['fs-board', `Boarding fees — ${terms.find((t) => t[0] === activeTerm)![1]}`, 'boarder'],
+  ];
+  const termStart = terms.find((t) => t[0] === activeTerm)![2];
+  const due = iso(new Date(new Date(termStart).getTime() + 30 * 86_400_000));
+  for (const [id, name, boarding] of structures) {
+    await database.query(
+      `INSERT INTO fee_structures (id, name, term_id, boarding_status, due_date) VALUES ($1, $2, $3, $4, $5);`,
+      [id, name, activeTerm, boarding, due]
+    );
+    const items = boarding === 'boarder' ? [...feeItems.filter(([n]) => n !== 'Lunch programme'), ['Boarding & meals', 32000] as [string, number]] : feeItems;
+    await insertMany(
+      'fee_structure_items',
+      ['id', 'fee_structure_id', 'name', 'amount', 'is_optional', 'sort_order'],
+      items.map(([n, a], i) => [`${id}-${i}`, id, n, a, false, i])
+    );
+  }
+  const dayTotal = feeItems.reduce((s, [, a]) => s + a, 0);
+  const boardTotal = dayTotal - 9000 + 32000;
+
+  const invoiceRows: any[][] = [];
+  const lineRows: any[][] = [];
+  const paymentRows: any[][] = [];
+  let inv = 1;
+  let rct = 1;
+  const methods = ['mpesa', 'mpesa', 'mpesa', 'bank', 'cash'];
+  for (const s of studentRows) {
+    const boarder = s[12] === 'boarder';
+    const total = boarder ? boardTotal : dayTotal;
+    const invoiceId = `inv-${s[0]}`;
+    invoiceRows.push([invoiceId, `INV-${year}-${String(inv++).padStart(5, '0')}`, s[0], activeTerm, boarder ? 'fs-board' : 'fs-day', termStart, due, total, 'issued', 'Ruth Wairimu']);
+    lineRows.push([`${invoiceId}-1`, invoiceId, 'Term fees', total]);
+    const share = random();
+    const paid = share < 0.15 ? 0 : share < 0.55 ? total : Math.round((total * (0.3 + random() * 0.6)) / 500) * 500;
+    let remaining = paid;
+    let instalment = 0;
+    while (remaining > 0) {
+      const amount = instalment === 0 && remaining > 15000 && random() < 0.5 ? Math.round(remaining / 2 / 500) * 500 : remaining;
+      const method = pick(methods);
+      // Spread payments across the recent weeks of term so dashboards show realistic activity.
+      const windowStart = Math.max(new Date(termStart).getTime(), Date.now() - 80 * 86_400_000);
+      const paidAt = iso(new Date(windowStart + random() * (Date.now() - windowStart)));
+      paymentRows.push([
+        `pay-${s[0]}-${instalment}`, `RCT-${year}-${String(rct++).padStart(5, '0')}`, s[0], invoiceId, amount, method,
+        method === 'cash' ? null : `${method === 'mpesa' ? 'S' : 'BNK'}${Math.floor(random() * 1e9).toString(36).toUpperCase()}`,
+        paidAt, null, 'completed', 'Ruth Wairimu',
+      ]);
+      remaining -= amount;
+      instalment++;
+    }
+  }
+  await insertMany('invoices', ['id', 'invoice_no', 'student_id', 'term_id', 'fee_structure_id', 'issue_date', 'due_date', 'total', 'status', 'created_by'], invoiceRows);
+  await insertMany('invoice_lines', ['id', 'invoice_id', 'description', 'amount'], lineRows);
+  await insertMany('fee_payments', ['id', 'receipt_no', 'student_id', 'invoice_id', 'amount', 'method', 'reference', 'paid_at', 'payer_name', 'status', 'received_by'], paymentRows);
+  await insertMany('counters', ['key', 'value'], [['invoice', inv], ['receipt', rct], ['admission', admission + 10], ['staff', 20], ['application', 5]]);
+
+  await insertMany(
+    'expenses',
+    ['id', 'category', 'description', 'amount', 'spent_on', 'payee', 'recorded_by'],
+    [
+      ['exp-1', 'Utilities', 'Electricity — Kenya Power', 48500, iso(new Date(Date.now() - 6 * 86_400_000)), 'Kenya Power', 'Ruth Wairimu'],
+      ['exp-2', 'Food & kitchen', 'Weekly food supplies', 126000, iso(new Date(Date.now() - 4 * 86_400_000)), 'Fresh Farm Supplies', 'Ruth Wairimu'],
+      ['exp-3', 'Maintenance', 'Classroom repainting (Grade 8 block)', 74000, iso(new Date(Date.now() - 12 * 86_400_000)), 'BuildRight Ltd', 'Ruth Wairimu'],
+      ['exp-4', 'Transport', 'Bus fuel', 38000, iso(new Date(Date.now() - 2 * 86_400_000)), 'Total Energies', 'Ruth Wairimu'],
+    ]
+  );
+
+  /* ---------- communication, calendar, operations ---------- */
+  const inDays = (n: number) => iso(new Date(Date.now() + n * 86_400_000));
+  await insertMany(
+    'announcements',
+    ['id', 'title', 'body', 'audience', 'priority', 'is_pinned', 'author'],
+    [
+      ['ann-1', 'Mid-term break dates', 'Mid-term break runs from Thursday to Sunday next week. Learners report back on Monday by 7:30 am. Boarders may be picked up from 2:00 pm on Wednesday.', 'all', 'important', true, 'Jeremiah Thorne'],
+      ['ann-2', 'Grade 9 parents meeting', 'All Grade 9 parents are invited to a meeting on senior school pathways in the main hall. Tea will be served from 9:00 am.', 'parents', 'normal', false, 'Jeremiah Thorne'],
+      ['ann-3', 'Staff briefing moved to Friday', 'This week’s staff briefing will take place on Friday at 7:15 am in the staffroom.', 'staff', 'normal', false, 'Arthur Pendelton'],
+    ]
+  );
+  await insertMany(
+    'events',
+    ['id', 'title', 'description', 'category', 'start_date', 'end_date', 'location', 'audience', 'created_by'],
+    [
+      ['evt-1', 'Mid-term break', 'School closed for mid-term.', 'holiday', inDays(8), inDays(11), null, 'all', 'Principal'],
+      ['evt-2', 'Grade 9 parents meeting', 'Senior school pathways briefing.', 'meeting', inDays(5), null, 'Main hall', 'parents', 'Principal'],
+      ['evt-3', 'Inter-house athletics', 'Annual inter-house athletics championships.', 'sports', inDays(15), null, 'Sports field', 'all', 'Games department'],
+      ['evt-4', 'End-of-term exams', 'End-of-term assessments for all grades.', 'exam', inDays(30), inDays(35), null, 'all', 'Academics'],
+      ['evt-5', 'Science & innovation fair', 'Learners exhibit their science projects.', 'academic', inDays(20), null, 'Science block', 'all', 'Sciences'],
+    ]
+  );
+  await insertMany(
+    'library_books',
+    ['id', 'isbn', 'title', 'author', 'category', 'shelf', 'copies_total'],
+    [
+      ['book-1', '9789966250001', 'Spotlight Mathematics Grade 8', 'Spotlight Publishers', 'Textbooks', 'A1', 40],
+      ['book-2', '9789966250002', 'Integrated Science Learner’s Book 7', 'KLB', 'Textbooks', 'A2', 45],
+      ['book-3', '9780141182803', 'Things Fall Apart', 'Chinua Achebe', 'Literature', 'C3', 8],
+      ['book-4', '9789966460000', 'The River and the Source', 'Margaret Ogola', 'Literature', 'C3', 6],
+      ['book-5', '9789966560000', 'Kamusi ya Kiswahili Sanifu', 'TUKI', 'Reference', 'R1', 10],
+      ['book-6', '9780553296983', 'A Brief History of Time', 'Stephen Hawking', 'Science', 'S2', 3],
+    ]
+  );
+  await insertMany(
+    'library_loans',
+    ['id', 'book_id', 'student_id', 'issued_on', 'due_on', 'issued_by'],
+    [
+      ['loan-1', 'book-3', 's-1', inDays(-10), inDays(4), 'Joseph Kiplagat'],
+      ['loan-2', 'book-6', 's-2', inDays(-20), inDays(-6), 'Joseph Kiplagat'],
+    ]
+  );
+  await insertMany(
+    'transport_routes',
+    ['id', 'name', 'vehicle_reg', 'vehicle_capacity', 'driver_name', 'driver_phone', 'stops', 'term_fee'],
+    [
+      ['trn-1', 'Route A — Karen', 'KDA 123A', 33, 'John Mbugua', '+254 722 111 222', 'Karen Shopping Centre, Hardy, Bomas', 12000],
+      ['trn-2', 'Route B — Kilimani', 'KDB 456B', 29, 'John Mbugua', '+254 722 111 222', 'Yaya Centre, Adams Arcade, Prestige', 10500],
+    ]
+  );
+  await database.query(`UPDATE students SET transport_route_id = 'trn-1', transport_stop = 'Hardy' WHERE id IN (SELECT id FROM students WHERE boarding_status = 'day' ORDER BY id LIMIT 18);`);
+  await insertMany(
+    'dormitories',
+    ['id', 'name', 'gender', 'capacity', 'patron'],
+    [
+      ['dorm-1', 'Kilimanjaro House', 'female', 40, 'Esther Njoki'],
+      ['dorm-2', 'Kenya House', 'male', 40, 'Samuel Kibet'],
+    ]
+  );
+  await database.query(`UPDATE students SET dormitory_id = CASE WHEN gender = 'female' THEN 'dorm-1' ELSE 'dorm-2' END WHERE boarding_status = 'boarder';`);
+  await insertMany(
+    'admission_applications',
+    ['id', 'application_no', 'first_name', 'last_name', 'gender', 'applying_for', 'previous_school', 'guardian_name', 'guardian_phone', 'guardian_email', 'source', 'status'],
+    [
+      ['app-1', `APP-${year}-00001`, 'Wanjiku', 'Maina', 'female', 'Grade 7', 'Kilimani Primary', 'Grace Maina', '+254 711 222 333', 'grace.maina@example.com', 'online', 'submitted'],
+      ['app-2', `APP-${year}-00002`, 'Brian', 'Otieno', 'male', 'Grade 8', 'Riara Springs', 'Paul Otieno', '+254 722 333 444', null, 'office', 'interview'],
+      ['app-3', `APP-${year}-00003`, 'Amina', 'Hassan', 'female', 'Grade 7', 'Aga Khan Primary', 'Fatuma Hassan', '+254 733 444 555', 'fatuma.h@example.com', 'online', 'accepted'],
+      ['app-4', `APP-${year}-00004`, 'Kevin', 'Kiprono', 'male', 'Grade 9', 'Moi Educational Centre', 'Esther Kiprono', '+254 744 555 666', null, 'online', 'reviewing'],
+    ]
+  );
+  await insertMany(
+    'discipline_records',
+    ['id', 'student_id', 'incident_date', 'category', 'severity', 'description', 'action_taken', 'parent_notified', 'reported_by'],
+    [['dsc-1', 's-3', inDays(-3), 'Lateness', 'minor', 'Arrived 25 minutes late three days in a row.', 'Spoke with learner; note sent home.', true, 'Esther Njoki']]
+  );
+  await insertMany(
+    'clinic_visits',
+    ['id', 'student_id', 'visit_date', 'complaint', 'treatment', 'referred', 'sent_home', 'attended_by'],
+    [['cln-1', 's-1', inDays(-5), 'Headache after games', 'Rest and water; recovered within the hour.', false, false, 'Nancy Moraa']]
+  );
+
+  console.log(`[Seed] Demo school ready: ${studentRows.length} students, ${staff.length} staff, ${classes.length} classes.`);
 }
