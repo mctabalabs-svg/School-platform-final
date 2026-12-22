@@ -38,10 +38,30 @@ export async function initDatabase(): Promise<void> {
     await withDatabaseSchema(school.schema_name, async () => {
       await migrateTenantSchema();
       if (school.id === DEMO_SCHOOL_ID && demoEnabled()) await seedDemoSchool();
-      // Make sure every login in this school is reachable from the global directory.
+      // Parents' logins take their phone number from the guardian record when missing.
+      await database.query(
+        `UPDATE users u SET phone = g.phone FROM guardians g
+         WHERE g.user_id = u.id AND u.phone IS NULL AND g.phone IS NOT NULL;`
+      );
+      // Normalise phone numbers to +<country><number> so phone sign-in works (Kenyan local formats).
+      await database.query(
+        `UPDATE users SET phone = CASE
+           WHEN regexp_replace(phone, '[^0-9]', '', 'g') ~ '^0[17][0-9]{8}$' THEN '+254' || substr(regexp_replace(phone, '[^0-9]', '', 'g'), 2)
+           WHEN regexp_replace(phone, '[^0-9]', '', 'g') ~ '^[17][0-9]{8}$' THEN '+254' || regexp_replace(phone, '[^0-9]', '', 'g')
+           WHEN regexp_replace(phone, '[^0-9]', '', 'g') ~ '^[0-9]{9,15}$' THEN '+' || regexp_replace(phone, '[^0-9]', '', 'g')
+           ELSE phone END
+         WHERE phone IS NOT NULL AND phone !~ '^\\+[0-9]{9,15}$';`
+      );
+      // Make sure every login in this school is reachable from the global directory, by email and phone.
       await database.query(
         `INSERT INTO public.user_directory (email, school_id, user_id)
-         SELECT LOWER(email), $1, id FROM users ON CONFLICT (email, school_id) DO NOTHING;`,
+         SELECT LOWER(email), $1, id FROM users WHERE email IS NOT NULL ON CONFLICT (email, school_id) DO NOTHING;`,
+        [school.id]
+      );
+      await database.query(
+        `INSERT INTO public.user_directory (email, school_id, user_id)
+         SELECT 'tel:' || phone, $1, id FROM users WHERE phone ~ '^\\+[0-9]{9,15}$'
+         ON CONFLICT (email, school_id) DO NOTHING;`,
         [school.id]
       );
     });
