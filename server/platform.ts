@@ -3,6 +3,8 @@ import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { database, isPreviewDemo, withDatabaseSchema } from './database.js';
 import { demoEnabled } from './db.js';
+import { publicBaseUrl } from './invitations.js';
+import { emailHtml, notify } from './notify.js';
 import { migrateTenantSchema } from './schema.js';
 import { assertPassword, createUserAccount, signToken } from './auth.js';
 import {
@@ -127,6 +129,8 @@ export interface ProvisionInput {
   schoolType?: string | null;
   curriculum?: string | null;
   studentEstimate?: number | null;
+  registrantRole?: string | null;
+  heardAbout?: string | null;
   source: 'self_service' | 'platform_admin';
 }
 
@@ -152,8 +156,8 @@ export async function provisionSchool(input: ProvisionInput) {
     await tx.query(
       `INSERT INTO public.schools
         (id, name, admin_email, schema_name, status, slug, plan, trial_ends_at, country, county, phone,
-         school_type, curriculum, student_estimate, contact_name, source)
-       VALUES ($1, $2, $3, $4, 'active', $5, 'trial', $6, $7, $8, $9, $10, $11, $12, $13, $14);`,
+         school_type, curriculum, student_estimate, contact_name, source, registrant_role, heard_about)
+       VALUES ($1, $2, $3, $4, 'active', $5, 'trial', $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16);`,
       [
         schoolId,
         input.name,
@@ -169,6 +173,8 @@ export async function provisionSchool(input: ProvisionInput) {
         input.studentEstimate || null,
         `${input.adminFirstName} ${input.adminLastName}`,
         input.source,
+        input.registrantRole || null,
+        input.heardAbout || null,
       ]
     );
     await withDatabaseSchema(schemaName, async () => {
@@ -259,11 +265,15 @@ publicRouter.post(
       school_type: { type: 'enum', values: ['pre_primary', 'primary', 'junior_secondary', 'secondary', 'mixed', 'college'] },
       curriculum: { type: 'enum', values: ['CBC', '8-4-4', 'IGCSE', 'IB', 'American', 'Other'] },
       student_estimate: { type: 'int', min: 1, max: 100000 },
+      registrant_role: { type: 'enum', values: ['director', 'principal', 'deputy_principal', 'administrator', 'bursar', 'teacher', 'other'] },
+      heard_about: { type: 'string', max: 64 },
     });
     const password = assertPassword(req.body?.password);
-    if (req.body?.accept_terms !== true) throw badRequest('Please accept the terms of service to continue.');
+    if (req.body?.accept_terms !== true) throw badRequest('Please accept the Terms of Service and Privacy Policy to continue.');
 
     const result = await provisionSchool({
+      registrantRole: values.registrant_role,
+      heardAbout: values.heard_about,
       name: values.school_name,
       adminFirstName: values.first_name,
       adminLastName: values.last_name,
@@ -277,6 +287,30 @@ publicRouter.post(
       studentEstimate: values.student_estimate,
       source: 'self_service',
     });
+
+    // Welcome email with the next steps (sent only if email delivery is configured).
+    const appUrl = publicBaseUrl(req);
+    await withDatabaseSchema(result.schemaName, () =>
+      notify({
+        name: result.user.name,
+        email: result.user.email,
+        subject: `Welcome — ${values.school_name} is ready`,
+        text: `Your school workspace is ready. Sign in at ${appUrl}/login to finish setup: add classes, invite your staff with a link, and enrol learners — parents are invited automatically.`,
+        html: emailHtml({
+          heading: `${values.school_name} is ready`,
+          paragraphs: [
+            `Hi ${values.first_name}, welcome aboard.`,
+            'We’ve set up your terms, subjects and bell schedule. Next: create your classes, invite your teachers and staff with a personal link, and enrol learners — their parents are invited to the portal automatically.',
+            `Your free trial runs for 30 days. Your public admissions page is ${appUrl}/apply/${result.slug}.`,
+          ],
+          buttonLabel: 'Open your dashboard',
+          buttonUrl: `${appUrl}/app`,
+          footer: 'You’re receiving this because you created a school workspace.',
+        }),
+        actor: 'System',
+      })
+    ).catch((e) => console.error('[Signup] Welcome email failed', e));
+
     res.status(201);
     return { token: signToken(result.user), user: result.user, school: { id: result.schoolId, slug: result.slug } };
   })

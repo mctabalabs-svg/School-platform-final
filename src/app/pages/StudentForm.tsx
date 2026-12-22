@@ -1,7 +1,8 @@
 import { FormEvent, useState } from 'react';
 import { api } from '../../lib/api';
 import { useApi } from '../../lib/useApi';
-import { Button, Field, Input, Modal, Notice, Select, Textarea, useToast } from '../../ui';
+import { Button, Checkbox, Field, Input, Modal, Notice, Select, Textarea, useToast } from '../../ui';
+import { GuardianNotices } from '../InviteShare';
 
 const EMPTY = {
   first_name: '',
@@ -45,8 +46,11 @@ export function StudentFormModal({ open, onClose, onSaved, student }: { open: bo
   const [section, setSection] = useState<'basic' | 'more' | 'health'>('basic');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [notifyGuardians, setNotifyGuardians] = useState(true);
+  const [enrolled, setEnrolled] = useState<{ id: string; notices: any[] } | null>(null);
   const set = (k: string) => (e: { target: { value: string } }) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const setG = (k: keyof typeof guardian) => (e: { target: { value: string } }) => setGuardian((g) => ({ ...g, [k]: e.target.value }));
+  const hasGuardian = Boolean(guardian.first_name || guardian.phone);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -56,17 +60,33 @@ export function StudentFormModal({ open, onClose, onSaved, student }: { open: bo
       const payload: Record<string, any> = { ...form };
       if (!editing) {
         delete payload.status;
-        if (guardian.first_name || guardian.phone) payload.guardian = guardian;
+        if (hasGuardian) payload.guardian = guardian;
+        payload.notify_guardians = notifyGuardians;
       }
       const result = editing ? await api.patch(`/students/${student.id}`, payload) : await api.post('/students', payload);
       toast(editing ? 'Student record updated' : `${form.first_name} has been enrolled`);
-      onSaved(result.student.id);
+      if (!editing && result.guardians?.length) setEnrolled({ id: result.student.id, notices: result.guardians });
+      else onSaved(result.student.id);
     } catch (err: any) {
       setError(err.message);
     } finally {
       setSaving(false);
     }
   };
+
+  if (enrolled) {
+    return (
+      <Modal
+        open
+        onClose={() => onSaved(enrolled.id)}
+        title={`${form.first_name} is enrolled`}
+        description="Here’s how the family was notified."
+        footer={<Button onClick={() => onSaved(enrolled.id)}>Open student profile</Button>}
+      >
+        <GuardianNotices notices={enrolled.notices} />
+      </Modal>
+    );
+  }
 
   return (
     <Modal
@@ -168,9 +188,17 @@ export function StudentFormModal({ open, onClose, onSaved, student }: { open: bo
                       ))}
                     </Select>
                   </Field>
-                  <Field label="Email" className="sm:col-span-2" hint="Needed later to give them a parent portal login.">
+                  <Field label="Email" className="sm:col-span-2" hint="Optional — parents can also sign in with their phone number.">
                     <Input type="email" value={guardian.email} onChange={setG('email')} />
                   </Field>
+                </div>
+                <div className="mt-4 border-t border-line pt-4">
+                  <Checkbox
+                    label="Invite this parent to the parent portal"
+                    description="They’ll get an SMS (and email) with a personal link to see fees, results and attendance and pay by M-Pesa."
+                    checked={notifyGuardians && hasGuardian}
+                    onChange={setNotifyGuardians}
+                  />
                 </div>
               </div>
             )}

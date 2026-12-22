@@ -4,6 +4,7 @@ import { ROLE_GROUPS, Role, useAuth } from './lib/auth';
 import { Loading } from './ui';
 import { LandingPage } from './marketing/LandingPage';
 import { ApplyPage, LoginPage, SignupPage } from './marketing/AuthPages';
+import { AcceptInvitePage, ForgotPasswordPage, PrivacyPage, TermsPage } from './marketing/AccountPages';
 import { AppShell } from './app/AppShell';
 
 // Workspace pages are split into their own chunks so the marketing site stays fast.
@@ -65,6 +66,11 @@ export default function App() {
       <Route path="/login" element={<LoginPage />} />
       <Route path="/signup" element={<SignupPage />} />
       <Route path="/apply/:slug" element={<ApplyPage />} />
+      <Route path="/invite/:token" element={<AcceptInvitePage mode="invite" />} />
+      <Route path="/reset/:token" element={<AcceptInvitePage mode="reset" />} />
+      <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+      <Route path="/terms" element={<TermsPage />} />
+      <Route path="/privacy" element={<PrivacyPage />} />
 
       <Route
         path="/platform"

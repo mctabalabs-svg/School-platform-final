@@ -4,7 +4,7 @@ import { ArrowLeft, Building2, Check, CheckCircle2, Eye, EyeOff, GraduationCap, 
 import { api } from '../lib/api';
 import { usePublicConfig } from '../lib/useApi';
 import { useAuth } from '../lib/auth';
-import { BRAND } from '../lib/brand';
+import { BRAND, PLANS } from '../lib/brand';
 import { Button, Field, Input, Loading, Notice, Select, Textarea, cx } from '../ui';
 import { Logo } from './MarketingLayout';
 
@@ -84,7 +84,7 @@ export function LoginPage() {
     setLoading(true);
     const creds = override || { email, password };
     try {
-      const data = await api.post('/auth/login', { ...creds, school_id: schoolId });
+      const data = await api.post('/auth/login', { identifier: creds.email, password: creds.password, school_id: schoolId });
       if (data.choose_school) {
         setSchools(data.choose_school);
         return;
@@ -145,17 +145,26 @@ export function LoginPage() {
             </Link>
           </p>
           <form onSubmit={submit} className="mt-8 space-y-4">
-            <Field label="Email address">
-              <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required autoFocus />
+            <Field label="Email or phone number" hint="Parents can sign in with the phone number the school has on file.">
+              <Input value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" inputMode="email" required autoFocus placeholder="you@school.ac.ke or 0712 345 678" />
             </Field>
-            <Field label="Password">
+            <Field
+              label={
+                <span className="flex items-center justify-between">
+                  Password
+                  <Link to="/forgot-password" className="font-semibold text-brand-700 hover:underline">
+                    Forgot password?
+                  </Link>
+                </span>
+              }
+            >
               <PasswordInput value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
             </Field>
             {error && <Notice tone="error">{error}</Notice>}
             <Button type="submit" size="lg" className="w-full" loading={loading}>
               Sign in
             </Button>
-            <p className="text-center text-xs text-muted">Forgot your password? Ask your school office to reset it — they can issue a temporary one instantly.</p>
+            <p className="text-center text-xs text-muted">Received an invitation? Open the link in your email or SMS to set up your account.</p>
           </form>
 
           {demo && (
@@ -197,93 +206,145 @@ const SCHOOL_TYPES = [
   ['college', 'College / TVET'],
 ];
 
+const REGISTRANT_ROLES = [
+  ['director', 'Director / owner'],
+  ['principal', 'Principal / head teacher'],
+  ['deputy_principal', 'Deputy principal'],
+  ['administrator', 'School administrator'],
+  ['bursar', 'Bursar / accountant'],
+  ['teacher', 'Teacher'],
+  ['other', 'Other'],
+];
+const HEARD_ABOUT = ['Google search', 'Facebook / Instagram', 'WhatsApp', 'Another school', 'Event or conference', 'Our sales team', 'Other'];
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const PHONE_RE = /^[+\d][\d\s()-]{8,20}$/;
+
+function passwordChecks(password: string) {
+  return [
+    { ok: password.length >= 10, label: 'At least 10 characters' },
+    { ok: /[A-Za-z]/.test(password) && /\d/.test(password), label: 'Letters and numbers' },
+    { ok: /[A-Z]/.test(password) && /[a-z]/.test(password), label: 'Upper and lower case (recommended)' },
+  ];
+}
+
 export function SignupPage() {
   const { signIn } = useAuth();
   const config = usePublicConfig();
   const navigate = useNavigate();
-  const [step, setStep] = useState<1 | 2>(1);
+  const [params] = useSearchParams();
+  const plan = PLANS.find((p) => p.id === params.get('plan'));
+  const [step, setStep] = useState<1 | 2 | 3>(1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [form, setForm] = useState({
+    first_name: '',
+    last_name: '',
+    registrant_role: 'principal',
+    email: '',
+    phone: '',
     school_name: '',
     school_type: 'mixed',
     curriculum: 'CBC',
     county: '',
     student_estimate: '',
-    first_name: '',
-    last_name: '',
-    email: '',
-    phone: '',
+    heard_about: '',
     password: '',
+    confirm: '',
     accept_terms: false,
   });
-  const set = (k: keyof typeof form) => (e: { target: { value: string } }) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const set = (k: keyof typeof form) => (e: { target: { value: string } }) => {
+    setForm((f) => ({ ...f, [k]: e.target.value }));
+    setFieldErrors((errs) => ({ ...errs, [k]: '' }));
+  };
+  const checks = passwordChecks(form.password);
 
-  const strength = [form.password.length >= 10, /[A-Za-z]/.test(form.password) && /\d/.test(form.password), /[^A-Za-z0-9]/.test(form.password) || form.password.length >= 14];
+  const validateStep = (n: 1 | 2 | 3) => {
+    const errs: Record<string, string> = {};
+    if (n === 1) {
+      if (!form.first_name.trim()) errs.first_name = 'Enter your first name.';
+      if (!form.last_name.trim()) errs.last_name = 'Enter your last name.';
+      if (!EMAIL_RE.test(form.email.trim())) errs.email = 'Enter a valid email address.';
+      if (!PHONE_RE.test(form.phone.trim())) errs.phone = 'Enter a valid phone number, e.g. 0712 345 678.';
+    }
+    if (n === 2) {
+      if (form.school_name.trim().length < 3) errs.school_name = 'Enter your school’s full name.';
+    }
+    if (n === 3) {
+      if (!checks[0].ok || !checks[1].ok) errs.password = 'Use at least 10 characters with letters and numbers.';
+      if (form.confirm !== form.password) errs.confirm = 'The passwords don’t match.';
+      if (!form.accept_terms) errs.accept_terms = 'Please accept the Terms of Service and Privacy Policy.';
+    }
+    setFieldErrors(errs);
+    return Object.keys(errs).length === 0;
+  };
 
   const next = (e: FormEvent) => {
     e.preventDefault();
     setError('');
-    if (!form.school_name.trim()) return setError('Enter your school’s name.');
-    setStep(2);
+    if (validateStep(step)) setStep((s) => (s === 1 ? 2 : 3));
   };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setError('');
-    if (!form.accept_terms) return setError('Please accept the terms to continue.');
+    if (!validateStep(3)) return;
     setLoading(true);
     try {
+      const { confirm: _confirm, ...payload } = form;
       const data = await api.post('/public/signup', {
-        ...form,
+        ...payload,
+        heard_about: form.heard_about || undefined,
         student_estimate: form.student_estimate ? Number(form.student_estimate) : undefined,
         country: 'Kenya',
       });
       await signIn(data.token, data.user);
       navigate('/app?welcome=1', { replace: true });
     } catch (err: any) {
+      // Send the person back to the step that holds the problem field.
+      const fields: Record<string, string> = err.fields || {};
+      setFieldErrors(fields);
+      if (['first_name', 'last_name', 'email', 'phone'].some((k) => fields[k]) || /email/i.test(err.message)) setStep(1);
+      else if (['school_name', 'county', 'student_estimate'].some((k) => fields[k])) setStep(2);
       setError(err.message);
     } finally {
       setLoading(false);
     }
   };
 
+  const steps = ['About you', 'Your school', 'Secure account'];
+
   return (
     <AuthShell
       aside={
         <>
           <h2 className="font-display text-4xl font-semibold leading-tight">Your school, organised — starting today.</h2>
-          <p className="mt-4 text-lg text-white/70">We’ll create your workspace with terms, subjects and a bell schedule already set up, so you can start adding classes straight away.</p>
-          <div className="mt-8 space-y-4">
+          <p className="mt-4 text-lg text-white/70">Set up takes minutes. Here’s what happens after you sign up:</p>
+          <ol className="mt-8 space-y-5">
             {[
-              ['Free for ' + BRAND.trialDays + ' days', 'Every feature, no card required.'],
-              ['Private by design', 'Your school gets its own isolated database.'],
-              ['Help when you need it', 'Onboarding support from our team.'],
-            ].map(([t, d]) => (
-              <div key={t} className="flex gap-3">
-                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-gold-400" />
+              ['We build your workspace', 'Terms, subjects and a bell schedule are ready the moment you sign in.'],
+              ['You invite your team', 'Send teachers, the bursar and staff a personal link — each sees only what their role needs.'],
+              ['Parents join automatically', 'Enrol a learner and their parent gets an SMS or email link to the parent portal.'],
+            ].map(([t, d], i) => (
+              <li key={t} className="flex gap-3">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gold-400 text-sm font-bold text-brand-900">{i + 1}</span>
                 <div>
                   <p className="font-semibold">{t}</p>
                   <p className="text-sm text-white/65">{d}</p>
                 </div>
-              </div>
+              </li>
+            ))}
+          </ol>
+          <div className="mt-10 flex flex-wrap gap-x-5 gap-y-2 text-sm text-white/70">
+            {[`Free for ${BRAND.trialDays} days`, 'No card required', 'Your data stays yours'].map((t) => (
+              <span key={t} className="flex items-center gap-1.5">
+                <CheckCircle2 className="h-4 w-4 text-gold-400" /> {t}
+              </span>
             ))}
           </div>
         </>
       }
     >
-      <div className="mb-6 flex items-center gap-2 text-xs font-semibold">
-        {[1, 2].map((n) => (
-          <div key={n} className="flex items-center gap-2">
-            <span className={cx('flex h-6 w-6 items-center justify-center rounded-full', step >= n ? 'bg-brand-700 text-white' : 'bg-slate-100 text-muted')}>
-              {step > n ? <Check className="h-3.5 w-3.5" /> : n}
-            </span>
-            <span className={step >= n ? 'text-ink' : 'text-muted'}>{n === 1 ? 'Your school' : 'Your account'}</span>
-            {n === 1 && <span className="mx-1 h-px w-8 bg-line" />}
-          </div>
-        ))}
-      </div>
-
       {config && !config.signup ? (
         <div className="space-y-4">
           <h1 className="font-display text-3xl font-semibold text-ink">Create your school</h1>
@@ -292,90 +353,181 @@ export function SignupPage() {
               ? 'This is a live demo preview, so new schools can’t be created here yet. Explore the demo school to see everything the platform does.'
               : 'Self-service sign-up is closed. Contact us and we’ll set up your school.'}
           </Notice>
-          <Link to="/login?demo=1" className="inline-flex h-12 w-full items-center justify-center rounded-lg bg-brand-700 font-semibold text-white hover:bg-brand-800">Explore the live demo</Link>
-          <a href={`mailto:${BRAND.supportEmail}?subject=New school`} className="block text-center text-sm font-semibold text-brand-700">Email us to get started</a>
+          <Link to="/login?demo=1" className="inline-flex h-12 w-full items-center justify-center rounded-lg bg-brand-700 font-semibold text-white hover:bg-brand-800">
+            Explore the live demo
+          </Link>
+          <a href={`mailto:${BRAND.supportEmail}?subject=New school`} className="block text-center text-sm font-semibold text-brand-700">
+            Email us to get started
+          </a>
         </div>
-      ) : step === 1 ? (
-        <form onSubmit={next} className="space-y-4">
-          <h1 className="font-display text-3xl font-semibold text-ink">Create your school</h1>
-          <p className="text-sm text-muted">
-            Already registered?{' '}
-            <Link to="/login" className="font-semibold text-brand-700 hover:underline">
-              Sign in
-            </Link>
-          </p>
-          <Field label="School name" required>
-            <Input value={form.school_name} onChange={set('school_name')} placeholder="e.g. Hillside Junior Academy" autoFocus required autoComplete="organization" />
-          </Field>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Type of school">
-              <Select value={form.school_type} onChange={set('school_type')}>
-                {SCHOOL_TYPES.map(([v, l]) => (
-                  <option key={v} value={v}>
-                    {l}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="Curriculum">
-              <Select value={form.curriculum} onChange={set('curriculum')}>
-                {['CBC', '8-4-4', 'IGCSE', 'IB', 'American', 'Other'].map((c) => (
-                  <option key={c}>{c}</option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="County / city">
-              <Input value={form.county} onChange={set('county')} placeholder="e.g. Nairobi" />
-            </Field>
-            <Field label="Number of learners">
-              <Input type="number" min={1} value={form.student_estimate} onChange={set('student_estimate')} placeholder="approx." />
-            </Field>
-          </div>
-          {error && <Notice tone="error">{error}</Notice>}
-          <Button type="submit" size="lg" className="w-full">
-            Continue
-          </Button>
-        </form>
       ) : (
-        <form onSubmit={submit} className="space-y-4">
-          <button type="button" onClick={() => setStep(1)} className="inline-flex items-center gap-1.5 text-sm text-muted hover:text-ink">
-            <ArrowLeft className="h-4 w-4" /> {form.school_name}
-          </button>
-          <h1 className="font-display text-3xl font-semibold text-ink">Your administrator account</h1>
-          <p className="text-sm text-muted">You’ll be the first administrator. You can invite colleagues once you’re in.</p>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="First name" required>
-              <Input value={form.first_name} onChange={set('first_name')} required autoComplete="given-name" autoFocus />
-            </Field>
-            <Field label="Last name" required>
-              <Input value={form.last_name} onChange={set('last_name')} required autoComplete="family-name" />
-            </Field>
-          </div>
-          <Field label="Work email" required>
-            <Input type="email" value={form.email} onChange={set('email')} required autoComplete="email" />
-          </Field>
-          <Field label="Phone number" required>
-            <Input type="tel" value={form.phone} onChange={set('phone')} required placeholder="+254 7…" autoComplete="tel" />
-          </Field>
-          <Field label="Password" required hint="At least 10 characters, with letters and numbers.">
-            <PasswordInput value={form.password} onChange={set('password')} required autoComplete="new-password" minLength={10} />
-          </Field>
-          {form.password && (
-            <div className="flex gap-1" aria-hidden>
-              {strength.map((ok, i) => (
-                <span key={i} className={cx('h-1 flex-1 rounded-full', ok ? 'bg-brand-500' : 'bg-slate-200')} />
-              ))}
+        <>
+          <ol className="mb-8 grid grid-cols-3 gap-2" aria-label="Sign-up progress">
+            {steps.map((label, i) => {
+              const n = (i + 1) as 1 | 2 | 3;
+              return (
+                <li key={label}>
+                  <div className={cx('h-1.5 rounded-full', step >= n ? 'bg-brand-600' : 'bg-slate-200')} />
+                  <p className={cx('mt-2 text-xs font-semibold', step === n ? 'text-ink' : 'text-muted')}>
+                    {step > n && <Check className="mr-1 inline h-3 w-3 text-brand-600" />}
+                    {label}
+                  </p>
+                </li>
+              );
+            })}
+          </ol>
+
+          {plan && (
+            <div className="mb-5 flex items-center justify-between rounded-xl border border-brand-200 bg-brand-50 px-4 py-2.5 text-sm">
+              <span>
+                <span className="font-semibold text-brand-800">{plan.name} plan</span> <span className="text-muted">· {plan.price} {plan.unit}</span>
+              </span>
+              <span className="text-xs font-semibold text-brand-700">{BRAND.trialDays} days free</span>
             </div>
           )}
-          <label className="flex items-start gap-2.5 text-sm text-muted">
-            <input type="checkbox" checked={form.accept_terms} onChange={(e) => setForm((f) => ({ ...f, accept_terms: e.target.checked }))} className="mt-0.5 h-4 w-4 accent-brand-600" />
-            <span>I agree to the terms of service and confirm I am authorised to manage this school’s records.</span>
-          </label>
-          {error && <Notice tone="error">{error}</Notice>}
-          <Button type="submit" size="lg" className="w-full" loading={loading}>
-            Create my school
-          </Button>
-        </form>
+
+          {step === 1 && (
+            <form onSubmit={next} className="space-y-4" noValidate>
+              <h1 className="font-display text-3xl font-semibold text-ink">Start your free trial</h1>
+              <p className="text-sm text-muted">
+                Already have an account?{' '}
+                <Link to="/login" className="font-semibold text-brand-700 hover:underline">
+                  Sign in
+                </Link>
+              </p>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="First name" required error={fieldErrors.first_name}>
+                  <Input value={form.first_name} onChange={set('first_name')} autoComplete="given-name" autoFocus />
+                </Field>
+                <Field label="Last name" required error={fieldErrors.last_name}>
+                  <Input value={form.last_name} onChange={set('last_name')} autoComplete="family-name" />
+                </Field>
+              </div>
+              <Field label="Your role at the school">
+                <Select value={form.registrant_role} onChange={set('registrant_role')}>
+                  {REGISTRANT_ROLES.map(([v, l]) => (
+                    <option key={v} value={v}>
+                      {l}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="Work email" required error={fieldErrors.email} hint="You’ll sign in with this. We’ll send setup tips here.">
+                <Input type="email" value={form.email} onChange={set('email')} autoComplete="email" placeholder="you@yourschool.ac.ke" />
+              </Field>
+              <Field label="Phone number" required error={fieldErrors.phone}>
+                <Input type="tel" value={form.phone} onChange={set('phone')} autoComplete="tel" placeholder="0712 345 678" />
+              </Field>
+              {error && <Notice tone="error">{error}</Notice>}
+              <Button type="submit" size="lg" className="w-full">
+                Continue
+              </Button>
+            </form>
+          )}
+
+          {step === 2 && (
+            <form onSubmit={next} className="space-y-4" noValidate>
+              <button type="button" onClick={() => setStep(1)} className="inline-flex items-center gap-1.5 text-sm text-muted hover:text-ink">
+                <ArrowLeft className="h-4 w-4" /> Back
+              </button>
+              <h1 className="font-display text-3xl font-semibold text-ink">Tell us about your school</h1>
+              <Field label="School name" required error={fieldErrors.school_name} hint="As it should appear on report cards and receipts.">
+                <Input value={form.school_name} onChange={set('school_name')} placeholder="e.g. Hillside Junior Academy" autoFocus autoComplete="organization" />
+              </Field>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="Type of school">
+                  <Select value={form.school_type} onChange={set('school_type')}>
+                    {SCHOOL_TYPES.map(([v, l]) => (
+                      <option key={v} value={v}>
+                        {l}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="Curriculum">
+                  <Select value={form.curriculum} onChange={set('curriculum')}>
+                    {['CBC', '8-4-4', 'IGCSE', 'IB', 'American', 'Other'].map((c) => (
+                      <option key={c}>{c}</option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="County / city">
+                  <Input value={form.county} onChange={set('county')} placeholder="e.g. Nairobi" />
+                </Field>
+                <Field label="Number of learners" error={fieldErrors.student_estimate}>
+                  <Input type="number" min={1} value={form.student_estimate} onChange={set('student_estimate')} placeholder="approx." />
+                </Field>
+              </div>
+              <Field label="How did you hear about us?">
+                <Select value={form.heard_about} onChange={set('heard_about')}>
+                  <option value="">Choose one (optional)</option>
+                  {HEARD_ABOUT.map((h) => (
+                    <option key={h}>{h}</option>
+                  ))}
+                </Select>
+              </Field>
+              {error && <Notice tone="error">{error}</Notice>}
+              <Button type="submit" size="lg" className="w-full">
+                Continue
+              </Button>
+            </form>
+          )}
+
+          {step === 3 && (
+            <form onSubmit={submit} className="space-y-4" noValidate>
+              <button type="button" onClick={() => setStep(2)} className="inline-flex items-center gap-1.5 text-sm text-muted hover:text-ink">
+                <ArrowLeft className="h-4 w-4" /> Back
+              </button>
+              <h1 className="font-display text-3xl font-semibold text-ink">Secure your account</h1>
+              <p className="text-sm text-muted">
+                You’ll be the administrator for <strong className="text-ink">{form.school_name}</strong>, signing in as <strong className="text-ink">{form.email}</strong>.
+              </p>
+              <Field label="Create a password" required error={fieldErrors.password}>
+                <PasswordInput value={form.password} onChange={set('password')} autoComplete="new-password" autoFocus />
+              </Field>
+              <ul className="grid gap-1 text-xs">
+                {checks.map((c) => (
+                  <li key={c.label} className={cx('flex items-center gap-1.5', c.ok ? 'text-brand-700' : 'text-muted')}>
+                    {c.ok ? <CheckCircle2 className="h-3.5 w-3.5" /> : <span className="h-3.5 w-3.5 rounded-full border border-slate-300" />} {c.label}
+                  </li>
+                ))}
+              </ul>
+              <Field label="Confirm password" required error={fieldErrors.confirm}>
+                <PasswordInput value={form.confirm} onChange={set('confirm')} autoComplete="new-password" />
+              </Field>
+              <div>
+                <label className="flex items-start gap-2.5 text-sm text-muted">
+                  <input
+                    type="checkbox"
+                    checked={form.accept_terms}
+                    onChange={(e) => {
+                      setForm((f) => ({ ...f, accept_terms: e.target.checked }));
+                      setFieldErrors((errs) => ({ ...errs, accept_terms: '' }));
+                    }}
+                    className="mt-0.5 h-4 w-4 accent-brand-600"
+                  />
+                  <span>
+                    I agree to the{' '}
+                    <Link to="/terms" target="_blank" className="font-semibold text-brand-700 hover:underline">
+                      Terms of Service
+                    </Link>{' '}
+                    and{' '}
+                    <Link to="/privacy" target="_blank" className="font-semibold text-brand-700 hover:underline">
+                      Privacy Policy
+                    </Link>
+                    , and confirm I’m authorised to manage this school’s records.
+                  </span>
+                </label>
+                {fieldErrors.accept_terms && <p className="mt-1 text-xs text-rose-600">{fieldErrors.accept_terms}</p>}
+              </div>
+              {error && <Notice tone="error">{error}</Notice>}
+              <Button type="submit" size="lg" className="w-full" loading={loading}>
+                Create my school
+              </Button>
+              <p className="text-center text-xs text-muted">Takes about 10 seconds. You can change any of these details later.</p>
+            </form>
+          )}
+        </>
       )}
     </AuthShell>
   );

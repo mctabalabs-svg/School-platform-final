@@ -3,7 +3,8 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { NextFunction, Request, Response, Router } from 'express';
 import rateLimit from 'express-rate-limit';
-import { database, isPreviewDemo, Queryable, withDatabaseSchema } from './database.js';
+import { database, databaseUrl, isPreviewDemo, Queryable, withDatabaseSchema } from './database.js';
+import { normalizePhone } from './notify.js';
 import {
   AuthedRequest,
   HttpError,
@@ -30,17 +31,27 @@ const configuredSecret = process.env.JWT_SECRET || process.env.SUPABASE_JWT_SECR
  */
 export const usingDerivedSecret = isPreviewDemo && (!configuredSecret || configuredSecret.length < 32);
 
-if (process.env.NODE_ENV === 'production' && !isPreviewDemo && (!configuredSecret || configuredSecret.length < 32)) {
+const strongSecret = configuredSecret && configuredSecret.length >= 32 ? configuredSecret : null;
+
+// With a hosted database but no JWT_SECRET (common on Vercel), derive the signing key from the
+// database URL: it contains the database password, so it is secret and identical on every instance.
+const secretFromDatabase =
+  !strongSecret && databaseUrl ? createHash('sha256').update(`schoolhouse-jwt:${databaseUrl}`).digest('hex') : null;
+if (secretFromDatabase) {
+  console.warn('[Auth] JWT_SECRET is not set; deriving the signing key from the database URL. Set JWT_SECRET to rotate it independently.');
+}
+
+if (process.env.NODE_ENV === 'production' && !isPreviewDemo && !strongSecret && !secretFromDatabase) {
   throw new Error('JWT_SECRET must be configured with at least 32 characters in production.');
 }
-if (!configuredSecret && !isPreviewDemo) {
+if (!configuredSecret && !isPreviewDemo && !secretFromDatabase) {
   console.warn('[Auth] JWT_SECRET is not set; using a random secret. Sessions end when the server restarts.');
 }
 export const JWT_SECRET = usingDerivedSecret
   ? createHash('sha256')
       .update(`schoolhouse-demo-preview:${process.env.VERCEL_PROJECT_PRODUCTION_URL || ''}:${process.env.VERCEL_GIT_REPO_ID || ''}`)
       .digest('hex')
-  : configuredSecret || randomBytes(32).toString('hex');
+  : strongSecret || secretFromDatabase || configuredSecret || randomBytes(32).toString('hex');
 const TOKEN_TTL = process.env.SESSION_TTL || '8h';
 
 const DUMMY_HASH = bcrypt.hashSync(randomBytes(16).toString('hex'), 10);
@@ -104,15 +115,13 @@ export function assertPassword(password: unknown, label = 'Password'): string {
   return password;
 }
 
-/** Generates a readable temporary password, e.g. for staff invitations. */
-export function temporaryPassword() {
-  const words = ['Maple', 'River', 'Cedar', 'Falcon', 'Summit', 'Harbor', 'Meadow', 'Atlas', 'Coral', 'Delta'];
-  const word = words[randomBytes(1)[0] % words.length];
-  return `${word}-${randomBytes(3).toString('hex')}-${(randomBytes(1)[0] % 90) + 10}`;
-}
+/** Directory key for a phone login, e.g. tel:+254712345678. */
+export const phoneKey = (phone: string) => `tel:${phone}`;
 
 /**
- * Creates a login in the current school schema and registers it in the global directory.
+ * Creates a login in the current school schema and registers it in the global directory under
+ * its email and/or phone. Without a password the account is created as "pending": the person
+ * activates it by opening their invitation link and choosing a password.
  * Must run with search_path set to the school's schema.
  */
 export async function createUserAccount(
@@ -120,46 +129,72 @@ export async function createUserAccount(
   input: {
     id: string;
     schoolId: string;
-    email: string;
-    password: string;
+    email?: string | null;
+    phone?: string | null;
+    password?: string | null;
     firstName: string;
     lastName: string;
     role: Exclude<Role, 'platform_admin'>;
-    phone?: string | null;
     mustChangePassword?: boolean;
+    invitedBy?: string | null;
+    jobTitle?: string | null;
   }
 ) {
-  const email = input.email.trim().toLowerCase();
-  const existing = await db.query(
-    `SELECT 1 FROM users WHERE LOWER(email) = $1
-     UNION ALL SELECT 1 FROM public.platform_admins WHERE LOWER(email) = $1 LIMIT 1;`,
-    [email]
-  );
-  if (existing.rows.length) throw new HttpError(409, 'That email address already has an account.');
+  const email = input.email?.trim().toLowerCase() || null;
+  const phone = normalizePhone(input.phone);
+  if (!email && !phone) throw badRequest('An email address or phone number is needed to create a login.');
 
-  const hash = await bcrypt.hash(input.password, 12);
+  if (email) {
+    const existing = await db.query(
+      `SELECT 1 FROM users WHERE LOWER(email) = $1
+       UNION ALL SELECT 1 FROM public.platform_admins WHERE LOWER(email) = $1 LIMIT 1;`,
+      [email]
+    );
+    if (existing.rows.length) throw new HttpError(409, `${email} already has an account at this school.`);
+  }
+  if (phone) {
+    const existing = await db.query(`SELECT 1 FROM users WHERE phone = $1 LIMIT 1;`, [phone]);
+    if (existing.rows.length) throw new HttpError(409, `The phone number ${phone} already has an account at this school.`);
+  }
+
+  const hash = await bcrypt.hash(input.password || randomBytes(24).toString('hex'), 12);
   await db.query(
-    `INSERT INTO users (id, school_id, email, password_hash, first_name, last_name, role, status, phone, must_change_password)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8, $9);`,
-    [input.id, input.schoolId, email, hash, input.firstName, input.lastName, input.role, input.phone ?? null, Boolean(input.mustChangePassword)]
+    `INSERT INTO users (id, school_id, email, password_hash, first_name, last_name, role, status, phone,
+                        must_change_password, invited_at, invited_by, job_title)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13);`,
+    [
+      input.id,
+      input.schoolId,
+      email,
+      hash,
+      input.firstName,
+      input.lastName,
+      input.role,
+      input.password ? 'active' : 'pending',
+      phone,
+      Boolean(input.mustChangePassword),
+      input.password ? null : new Date().toISOString(),
+      input.invitedBy || null,
+      input.jobTitle || null,
+    ]
   );
-  await db.query(
-    `INSERT INTO public.user_directory (email, school_id, user_id) VALUES ($1, $2, $3)
-     ON CONFLICT (email, school_id) DO UPDATE SET user_id = EXCLUDED.user_id;`,
-    [email, input.schoolId, input.id]
-  );
+  await syncDirectory(db, input.schoolId, input.id, email, phone);
 }
 
-export async function updateDirectoryEmail(db: Queryable, schoolId: string, userId: string, email: string) {
+/** Rewrites a user's directory entries (email and phone) after their contact details change. */
+export async function syncDirectory(db: Queryable, schoolId: string, userId: string, email: string | null, phone: string | null) {
   await db.query(`DELETE FROM public.user_directory WHERE school_id = $1 AND user_id = $2;`, [schoolId, userId]);
-  await db.query(
-    `INSERT INTO public.user_directory (email, school_id, user_id) VALUES ($1, $2, $3)
-     ON CONFLICT (email, school_id) DO UPDATE SET user_id = EXCLUDED.user_id;`,
-    [email.toLowerCase(), schoolId, userId]
-  );
+  for (const key of [email?.toLowerCase(), phone ? phoneKey(phone) : null]) {
+    if (!key) continue;
+    await db.query(
+      `INSERT INTO public.user_directory (email, school_id, user_id) VALUES ($1, $2, $3)
+       ON CONFLICT (email, school_id) DO UPDATE SET user_id = EXCLUDED.user_id;`,
+      [key, schoolId, userId]
+    );
+  }
 }
 
-async function resolveProfileId(db: Queryable, userId: string, role: string): Promise<string | null> {
+export async function resolveProfileId(db: Queryable, userId: string, role: string): Promise<string | null> {
   const lookup: Record<string, string> = {
     teacher: 'SELECT id FROM teachers WHERE user_id = $1 LIMIT 1',
     accountant: 'SELECT id FROM teachers WHERE user_id = $1 LIMIT 1',
@@ -238,18 +273,23 @@ publicAuthRouter.post(
   '/login',
   loginRateLimit,
   handle(async (req, res) => {
-    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    // Sign in with an email address or a phone number (common for parents).
+    const identifier = typeof (req.body?.identifier ?? req.body?.email) === 'string' ? String(req.body.identifier ?? req.body.email).trim() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const chosenSchool = typeof req.body?.school_id === 'string' ? req.body.school_id : undefined;
-    if (!email || !password || email.length > 255 || Buffer.byteLength(password, 'utf8') > 72) {
-      throw badRequest('Enter your email address and password.');
+    if (!identifier || !password || identifier.length > 255 || Buffer.byteLength(password, 'utf8') > 72) {
+      throw badRequest('Enter your email or phone number and your password.');
     }
+    const isEmail = identifier.includes('@');
+    const phone = isEmail ? null : normalizePhone(identifier);
+    if (!isEmail && !phone) throw badRequest('Enter a valid email address or phone number.');
+    const email = isEmail ? identifier.toLowerCase() : '';
+    const directoryKey = isEmail ? email : phoneKey(phone!);
 
-    // 1. Platform administrators.
-    const platform = await database.query<any>(
-      `SELECT * FROM public.platform_admins WHERE LOWER(email) = $1 LIMIT 1;`,
-      [email]
-    );
+    // 1. Platform administrators (email only).
+    const platform = isEmail
+      ? await database.query<any>(`SELECT * FROM public.platform_admins WHERE LOWER(email) = $1 LIMIT 1;`, [email])
+      : { rows: [] as any[] };
     if (platform.rows[0]) {
       const admin = platform.rows[0];
       if (!(await bcrypt.compare(password, admin.password_hash))) {
@@ -271,22 +311,32 @@ publicAuthRouter.post(
       `SELECT d.user_id, s.id, s.name, s.schema_name, s.status, s.slug
        FROM public.user_directory d JOIN public.schools s ON s.id = d.school_id
        WHERE d.email = $1 ORDER BY s.name;`,
-      [email]
+      [directoryKey]
     );
 
     const valid: Candidate[] = [];
+    let pendingInvite = false;
     for (const school of directory.rows) {
       if (chosenSchool && school.id !== chosenSchool) continue;
       const found = await withDatabaseSchema(school.schema_name, () =>
-        database.query<any>(`SELECT * FROM users WHERE id = $1 AND LOWER(email) = $2 LIMIT 1;`, [school.user_id, email])
+        database.query<any>(
+          isEmail ? `SELECT * FROM users WHERE id = $1 AND LOWER(email) = $2 LIMIT 1;` : `SELECT * FROM users WHERE id = $1 AND phone = $2 LIMIT 1;`,
+          [school.user_id, isEmail ? email : phone]
+        )
       );
       const user = found.rows[0];
-      if (user && (await bcrypt.compare(password, user.password_hash))) valid.push({ user, school });
+      if (user?.status === 'pending') pendingInvite = true;
+      else if (user && (await bcrypt.compare(password, user.password_hash))) valid.push({ user, school });
     }
 
     if (!valid.length) {
+      if (pendingInvite) {
+        return res.status(403).json({
+          error: 'You’ve been invited but haven’t set up your account yet. Open the invitation link sent to you, or ask your school to resend it.',
+        });
+      }
       if (!directory.rows.length) await bcrypt.compare(password, DUMMY_HASH);
-      return res.status(401).json({ error: 'The email or password is incorrect.' });
+      return res.status(401).json({ error: `The ${isEmail ? 'email' : 'phone number'} or password is incorrect.` });
     }
 
     if (valid.length > 1) {
@@ -312,10 +362,10 @@ publicAuthRouter.post(
         role: user.role,
         profile_id: profileId,
         name: `${user.first_name} ${user.last_name}`,
-        email: user.email,
+        email: user.email || user.phone,
         school_name: school.name,
       };
-      await audit(sessionUser, 'LOGIN', 'auth', user.id, { ip: req.ip });
+      await audit(sessionUser, 'LOGIN', 'auth', user.id, { ip: req.ip, via: isEmail ? 'email' : 'phone' });
       return sessionUser;
     });
 
@@ -414,6 +464,16 @@ authRouter.patch(
       true
     );
     if (values.first_name === null || values.last_name === null) throw badRequest('Your name cannot be empty.');
+    if (values.phone !== undefined) {
+      const current = (await database.query<any>('SELECT email FROM users WHERE id = $1;', [req.user.id])).rows[0];
+      values.phone = values.phone ? normalizePhone(values.phone) : null;
+      if (!values.phone && !current?.email) throw badRequest('Keep a phone number — it’s how you sign in.');
+      if (values.phone) {
+        const taken = await database.query('SELECT 1 FROM users WHERE phone = $1 AND id <> $2;', [values.phone, req.user.id]);
+        if (taken.rows.length) throw new HttpError(409, 'That phone number is already used by another account.');
+      }
+      await syncDirectory(database, req.user.school_id, req.user.id, current?.email || null, values.phone);
+    }
     const keys = Object.keys(values);
     if (!keys.length) return { success: true };
     await database.query(

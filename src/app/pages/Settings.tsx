@@ -1,11 +1,13 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { CalendarCheck, KeyRound, Plus, Save, ShieldCheck, Trash2 } from 'lucide-react';
+import { CalendarCheck, KeyRound, Plus, Save, Send, ShieldCheck, Trash2 } from 'lucide-react';
+import { InviteShare } from '../InviteShare';
+import { InviteTeamModal } from './People';
 import { ROLE_LABELS, Role, useAuth } from '../../lib/auth';
 import { api, qs } from '../../lib/api';
 import { useApi, useDebounced } from '../../lib/useApi';
 import { formatDate, formatDateTime, timeAgo, titleCase } from '../../lib/format';
-import { Avatar, Badge, Button, Card, CardHeader, Checkbox, EmptyState, Field, Input, Loading, Modal, Notice, PageHeader, SearchInput, SecretReveal, Select, Table, Tabs, Td, Textarea, Th, Tr, statusTone, useConfirm, useToast } from '../../ui';
+import { Avatar, Badge, Button, Card, CardHeader, Checkbox, EmptyState, Field, Input, Loading, Modal, Notice, PageHeader, SearchInput, Select, Table, Tabs, Td, Textarea, Th, Tr, statusTone, useConfirm, useToast } from '../../ui';
 
 type Tab = 'profile' | 'academic' | 'grading' | 'users' | 'preferences' | 'audit';
 
@@ -270,8 +272,15 @@ function Users() {
   const confirm = useConfirm();
   const { data, loading, reload } = useApi<any>('/users');
   const [search, setSearch] = useState('');
-  const [reset, setReset] = useState<any>(null);
-  const rows = (data?.users || []).filter((u: any) => !search || `${u.first_name} ${u.last_name} ${u.email} ${u.role}`.toLowerCase().includes(search.toLowerCase()));
+  const [filter, setFilter] = useState<'all' | 'pending' | 'staff' | 'parents'>('all');
+  const [shared, setShared] = useState<{ title: string; invitation: any } | null>(null);
+  const [inviting, setInviting] = useState(false);
+  const all = data?.users || [];
+  const pendingCount = all.filter((u: any) => u.status === 'pending').length;
+  const rows = all
+    .filter((u: any) => filter === 'all' || (filter === 'pending' ? u.status === 'pending' : filter === 'parents' ? u.role === 'parent' : !['parent', 'student'].includes(u.role)))
+    .filter((u: any) => !search || `${u.first_name} ${u.last_name} ${u.email || ''} ${u.phone || ''} ${u.role}`.toLowerCase().includes(search.toLowerCase()));
+
   const change = async (u: any, values: Record<string, string>) => {
     try {
       await api.patch(`/users/${u.id}`, values);
@@ -281,20 +290,64 @@ function Users() {
       toast(e.message, 'error');
     }
   };
+  const resend = async (u: any) => {
+    try {
+      const invitation = await api.post(`/users/${u.id}/resend-invite`);
+      setShared({ title: `New invitation for ${u.first_name}`, invitation });
+      void reload();
+    } catch (e: any) {
+      toast(e.message, 'error');
+    }
+  };
+  const resetLink = async (u: any) => {
+    const ok = await confirm({
+      title: `Send ${u.first_name} a password reset link?`,
+      message: 'They’ll get a one-time link to choose a new password. Their current password keeps working until they use it.',
+      confirmLabel: 'Send reset link',
+    });
+    if (ok === false) return;
+    try {
+      const result = await api.post(`/users/${u.id}/reset-password`);
+      setShared({ title: `Password reset for ${u.first_name}`, invitation: result });
+    } catch (e: any) {
+      toast(e.message, 'error');
+    }
+  };
+
   return (
     <div>
-      <Notice tone="info" className="mb-4">Logins are created from the Staff page (for staff) and from a student’s Guardians tab (for parents). Here you can change roles, suspend access or issue a new temporary password.</Notice>
-      <SearchInput value={search} onChange={setSearch} placeholder="Search accounts" className="mb-4 max-w-md" />
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <SearchInput value={search} onChange={setSearch} placeholder="Search by name, email or phone" className="max-w-sm flex-1" />
+        <Select value={filter} onChange={(e) => setFilter(e.target.value as any)} className="w-48" aria-label="Filter accounts">
+          <option value="all">All accounts</option>
+          <option value="pending">Invitations pending ({pendingCount})</option>
+          <option value="staff">Staff</option>
+          <option value="parents">Parents</option>
+        </Select>
+        <Button className="ml-auto" icon={<Send className="h-4 w-4" />} onClick={() => setInviting(true)}>Invite team</Button>
+      </div>
+      <Notice tone="info" className="mb-4">
+        People join by invitation: staff from <strong>Invite team</strong>, parents automatically when you enrol a learner (or from Parents &amp; guardians). Each link is personal, works once and expires after 7 days.
+      </Notice>
       <Card padded={false}>
-        {loading && !data ? <Loading /> : (
+        {loading && !data ? <Loading /> : !rows.length ? <EmptyState title="No accounts match" /> : (
           <Table>
             <thead><tr><Th>Account</Th><Th>Role</Th><Th>Status</Th><Th>Last sign-in</Th><Th /></tr></thead>
             <tbody>
               {rows.map((u: any) => {
                 const self = u.id === user?.id;
+                const pending = u.status === 'pending';
                 return (
                   <Tr key={u.id}>
-                    <Td><div className="flex items-center gap-3"><Avatar name={`${u.first_name} ${u.last_name}`} size={32} /><div><span className="block font-medium">{u.first_name} {u.last_name}{self && <span className="ml-1 text-xs text-muted">(you)</span>}</span><span className="text-xs text-muted">{u.email}</span></div></div></Td>
+                    <Td>
+                      <div className="flex items-center gap-3">
+                        <Avatar name={`${u.first_name} ${u.last_name}`} size={32} />
+                        <div className="min-w-0">
+                          <span className="block font-medium">{u.first_name} {u.last_name}{self && <span className="ml-1 text-xs text-muted">(you)</span>}</span>
+                          <span className="block truncate text-xs text-muted">{[u.email, u.phone].filter(Boolean).join(' · ')}</span>
+                        </div>
+                      </div>
+                    </Td>
                     <Td>
                       {self ? ROLE_LABELS[u.role as Role] : (
                         <Select value={u.role} onChange={(e) => change(u, { role: e.target.value })} className="h-9 max-w-[180px] text-xs" aria-label="Role">
@@ -302,16 +355,28 @@ function Users() {
                         </Select>
                       )}
                     </Td>
-                    <Td><Badge tone={statusTone(u.status)}>{titleCase(u.status)}</Badge>{u.must_change_password && <Badge tone="gold" className="ml-1">Temp password</Badge>}</Td>
+                    <Td>
+                      {pending ? (
+                        <span>
+                          <Badge tone="gold">Invited</Badge>
+                          <span className="mt-0.5 block text-[11px] text-muted">{u.invited_at ? `${timeAgo(u.invited_at)}${u.invited_by ? ` by ${u.invited_by}` : ''}` : ''}</span>
+                        </span>
+                      ) : (
+                        <Badge tone={statusTone(u.status)}>{titleCase(u.status)}</Badge>
+                      )}
+                    </Td>
                     <Td className="text-muted">{u.last_login_at ? timeAgo(u.last_login_at) : 'Never'}</Td>
                     <Td align="right">
                       {!self && (
                         <div className="flex justify-end gap-1">
-                          <Button size="sm" variant="ghost" icon={<KeyRound className="h-3.5 w-3.5" />} onClick={async () => {
-                            if ((await confirm({ title: `Reset ${u.first_name}’s password?`, message: 'Their current password stops working immediately.', confirmLabel: 'Reset password' })) === false) return;
-                            try { setReset(await api.post(`/users/${u.id}/reset-password`)); } catch (e: any) { toast(e.message, 'error'); }
-                          }}>Reset</Button>
-                          <Button size="sm" variant="ghost" className={u.status === 'active' ? 'text-rose-700' : ''} onClick={() => change(u, { status: u.status === 'active' ? 'suspended' : 'active' })}>{u.status === 'active' ? 'Suspend' : 'Reactivate'}</Button>
+                          {pending ? (
+                            <Button size="sm" variant="secondary" icon={<Send className="h-3.5 w-3.5" />} onClick={() => resend(u)}>Resend</Button>
+                          ) : (
+                            <Button size="sm" variant="ghost" icon={<KeyRound className="h-3.5 w-3.5" />} onClick={() => resetLink(u)}>Reset link</Button>
+                          )}
+                          <Button size="sm" variant="ghost" className={u.status !== 'suspended' ? 'text-rose-700' : ''} onClick={() => change(u, { status: u.status === 'suspended' ? 'active' : 'suspended' })}>
+                            {u.status === 'suspended' ? 'Reactivate' : 'Suspend'}
+                          </Button>
                         </div>
                       )}
                     </Td>
@@ -322,11 +387,12 @@ function Users() {
           </Table>
         )}
       </Card>
-      {reset && (
-        <Modal open onClose={() => setReset(null)} size="sm" title="Password reset" footer={<Button onClick={() => setReset(null)}>Done</Button>}>
-          <div className="space-y-4"><p className="text-sm text-muted">{reset.email} must choose a new password when they next sign in.</p><SecretReveal label="Temporary password" value={reset.temporary_password} /></div>
+      {shared && (
+        <Modal open onClose={() => setShared(null)} title={shared.title} footer={<Button onClick={() => setShared(null)}>Done</Button>}>
+          <InviteShare invitation={shared.invitation} />
         </Modal>
       )}
+      {inviting && <InviteTeamModal onClose={() => setInviting(false)} onDone={reload} />}
     </div>
   );
 }

@@ -39,6 +39,8 @@ export async function migratePlatformSchema() {
     'logo_url TEXT',
     'source VARCHAR(32)',
     'onboarding_completed BOOLEAN NOT NULL DEFAULT FALSE',
+    'registrant_role VARCHAR(64)',
+    'heard_about VARCHAR(64)',
     'updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
   ]) {
     await q(`ALTER TABLE public.schools ADD COLUMN IF NOT EXISTS ${column};`);
@@ -85,6 +87,21 @@ export async function migratePlatformSchema() {
       status VARCHAR(32) NOT NULL DEFAULT 'new',
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );`);
+
+  // One-time links for accepting an invitation or resetting a password. Only a SHA-256 hash of
+  // the token is stored, so a database leak does not expose usable links.
+  await q(`
+    CREATE TABLE IF NOT EXISTS public.invitations (
+      token_hash VARCHAR(64) PRIMARY KEY,
+      school_id VARCHAR(64) NOT NULL REFERENCES public.schools(id) ON DELETE CASCADE,
+      user_id VARCHAR(64) NOT NULL,
+      purpose VARCHAR(16) NOT NULL CHECK (purpose IN ('invite', 'reset')),
+      expires_at TIMESTAMP NOT NULL,
+      used_at TIMESTAMP,
+      created_by VARCHAR(255),
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );`);
+  await q(`CREATE INDEX IF NOT EXISTS invitations_user_idx ON public.invitations (school_id, user_id);`);
 
   // Routes asynchronous M-Pesa callbacks to the school that initiated the payment.
   await q(`
@@ -190,6 +207,11 @@ export async function migrateTenantSchema() {
   await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS phone VARCHAR(64);`);
   await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMP;`);
   await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;`);
+  // Parents may sign in with a phone number only; email stays unique when present.
+  await q(`ALTER TABLE users ALTER COLUMN email DROP NOT NULL;`);
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS invited_at TIMESTAMP;`);
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS invited_by VARCHAR(255);`);
+  await q(`ALTER TABLE users ADD COLUMN IF NOT EXISTS job_title VARCHAR(128);`);
 
   // `teachers` doubles as the staff register (teaching and non-teaching staff).
   await q(`

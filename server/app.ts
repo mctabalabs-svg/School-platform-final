@@ -3,6 +3,7 @@ import { initDatabase } from './db.js';
 import { isExternalDatabaseEnabled, isPreviewDemo, requestDatabaseContext, tenantScope } from './database.js';
 import { authRouter, authenticate, publicAuthRouter, requirePlatformAdmin } from './auth.js';
 import { platformRouter, publicRouter } from './platform.js';
+import { invitationPublicRouter } from './invitations.js';
 import { peopleRouter } from './modules/people.js';
 import { academicsRouter } from './modules/academics.js';
 import { financeRouter, mpesaCallback } from './modules/finance.js';
@@ -51,6 +52,7 @@ export async function createApp() {
   });
   app.use('/api/auth', publicAuthRouter);
   app.use('/api/public', publicRouter);
+  app.use('/api/public', invitationPublicRouter);
   app.post('/api/payments/mpesa/callback', mpesaCallback);
 
   /* ---------------- authenticated ---------------- */

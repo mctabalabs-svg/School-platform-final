@@ -1,7 +1,8 @@
-import bcrypt from 'bcryptjs';
 import { Router } from 'express';
 import { database, Queryable } from '../database.js';
-import { assertStudentAccess, createUserAccount, linkedStudentIds, temporaryPassword, updateDirectoryEmail } from '../auth.js';
+import { assertStudentAccess, createUserAccount, linkedStudentIds, syncDirectory } from '../auth.js';
+import { InviteResult, publicBaseUrl, sendInvitation, sendPasswordReset } from '../invitations.js';
+import { Delivery, emailHtml, normalizePhone, notify } from '../notify.js';
 import {
   AuthedRequest,
   ROLES,
@@ -10,6 +11,7 @@ import {
   audit,
   badRequest,
   conflict,
+  forbidden,
   getSettings,
   handle,
   hasRole,
@@ -117,12 +119,18 @@ async function linkGuardian(
 ) {
   let guardianId = guardian.id;
   if (!guardianId && guardian.values) {
-    // Reuse an existing guardian with the same phone number (siblings share parents).
-    const existing = await db.query<{ id: string }>('SELECT id FROM guardians WHERE phone = $1 LIMIT 1;', [guardian.values.phone]);
+    // Reuse an existing guardian with the same phone number (siblings share parents). Numbers are
+    // compared on their last 9 digits so "0711 987 654" and "+254711987654" match.
+    const phone = normalizePhone(guardian.values.phone) || guardian.values.phone;
+    const digits = String(phone).replace(/\D/g, '').slice(-9);
+    const existing = await db.query<{ id: string }>(
+      `SELECT id FROM guardians WHERE RIGHT(regexp_replace(phone, '[^0-9]', '', 'g'), 9) = $1 ORDER BY (user_id IS NOT NULL) DESC LIMIT 1;`,
+      [digits]
+    );
     guardianId = existing.rows[0]?.id;
     if (!guardianId) {
       guardianId = newId('gdn');
-      const insert = insertSql('guardians', { id: guardianId, ...guardian.values });
+      const insert = insertSql('guardians', { id: guardianId, ...guardian.values, phone });
       await db.query(insert.sql, insert.params);
     }
   }
@@ -207,7 +215,8 @@ peopleRouter.get(
     );
     if (!rows[0]) throw notFound('Student');
     const guardians = await database.query(
-      `SELECT g.*, sg.relationship, sg.is_primary, sg.can_pickup, (g.user_id IS NOT NULL) AS has_login
+      `SELECT g.*, sg.relationship, sg.is_primary, sg.can_pickup, (g.user_id IS NOT NULL) AS has_login,
+              (SELECT u.status FROM users u WHERE u.id = g.user_id) AS login_status
        FROM student_guardians sg JOIN guardians g ON g.id = sg.guardian_id
        WHERE sg.student_id = $1 ORDER BY sg.is_primary DESC, g.first_name;`,
       [id]
@@ -252,6 +261,100 @@ peopleRouter.get(
   })
 );
 
+/* ------------------------------------------------------------------ */
+/* Parent portal invitations                                            */
+/* ------------------------------------------------------------------ */
+
+export type GuardianNotice =
+  | (InviteResult & { kind: 'invited' })
+  | { kind: 'notified'; name: string; delivery: Delivery }
+  | { kind: 'skipped'; name: string; reason: string };
+
+/**
+ * Gives a guardian parent-portal access: creates a pending parent login (email and/or phone)
+ * and sends the invitation link, or re-sends it if one is already pending.
+ */
+export async function inviteGuardian(req: AuthedRequest, guardianId: string): Promise<GuardianNotice> {
+  const { rows } = await database.query<any>('SELECT * FROM guardians WHERE id = $1;', [guardianId]);
+  const guardian = rows[0];
+  if (!guardian) throw notFound('Guardian');
+  const name = `${guardian.first_name} ${guardian.last_name}`;
+  const kids = await database.query<{ first_name: string }>(
+    `SELECT s.first_name FROM student_guardians sg JOIN students s ON s.id = sg.student_id
+     WHERE sg.guardian_id = $1 AND s.status = 'active' ORDER BY s.first_name;`,
+    [guardianId]
+  );
+  const childNames = kids.rows.map((k) => k.first_name);
+
+  if (guardian.user_id) {
+    const user = (await database.query<any>('SELECT status FROM users WHERE id = $1;', [guardian.user_id])).rows[0];
+    if (user?.status === 'pending') return { kind: 'invited', ...(await sendInvitation(req, req.user, guardian.user_id, { childNames })) };
+    return { kind: 'skipped', name, reason: 'already has portal access' };
+  }
+  if (!guardian.email && !normalizePhone(guardian.phone)) return { kind: 'skipped', name, reason: 'no phone number or email on record' };
+
+  const userId = newId('usr');
+  await database.transaction(async (tx) => {
+    // An email already used by another login is left off; the phone number still works.
+    const emailTaken = guardian.email
+      ? (await tx.query('SELECT 1 FROM users WHERE LOWER(email) = LOWER($1);', [guardian.email])).rows.length > 0
+      : false;
+    await createUserAccount(tx, {
+      id: userId,
+      schoolId: req.user.school_id,
+      email: emailTaken ? null : guardian.email,
+      phone: guardian.phone,
+      firstName: guardian.first_name,
+      lastName: guardian.last_name,
+      role: 'parent',
+      invitedBy: req.user.name,
+    });
+    await tx.query('UPDATE guardians SET user_id = $1 WHERE id = $2;', [userId, guardian.id]);
+  });
+  return { kind: 'invited', ...(await sendInvitation(req, req.user, userId, { childNames })) };
+}
+
+/**
+ * After a learner is enrolled: invite guardians who have no portal access yet, and tell parents
+ * who already use the portal that the new child has been added to their account.
+ */
+export async function notifyGuardiansOfEnrolment(req: AuthedRequest, studentId: string): Promise<GuardianNotice[]> {
+  const student = (await database.query<any>('SELECT first_name, last_name FROM students WHERE id = $1;', [studentId])).rows[0];
+  const guardians = await database.query<any>(
+    `SELECT g.id, g.first_name, g.last_name, g.email, g.phone, u.status AS login_status
+     FROM student_guardians sg JOIN guardians g ON g.id = sg.guardian_id LEFT JOIN users u ON u.id = g.user_id
+     WHERE sg.student_id = $1 ORDER BY sg.is_primary DESC;`,
+    [studentId]
+  );
+  const settings = await getSettings();
+  const school = settings.school_name || req.user.school_name || 'the school';
+  const results: GuardianNotice[] = [];
+  for (const g of guardians.rows) {
+    try {
+      if (g.login_status === 'active') {
+        const link = `${publicBaseUrl(req)}/login`;
+        const lines = [`Hi ${g.first_name},`, `${student.first_name} ${student.last_name} has been enrolled at ${school} and added to your parent portal.`];
+        const delivery = await notify({
+          name: `${g.first_name} ${g.last_name}`,
+          email: g.email,
+          phone: g.phone,
+          subject: `${student.first_name} has been added to your parent portal`,
+          text: `${lines.join('\n\n')}\n\n${link}`,
+          html: emailHtml({ heading: `${student.first_name} is enrolled`, paragraphs: lines, buttonLabel: 'Open the parent portal', buttonUrl: link, footer: `Sent by ${school}.` }),
+          sms: `${school}: ${student.first_name} ${student.last_name} has been added to your parent portal. ${link}`,
+          actor: req.user.name,
+        });
+        results.push({ kind: 'notified', name: `${g.first_name} ${g.last_name}`, delivery });
+      } else {
+        results.push(await inviteGuardian(req, g.id));
+      }
+    } catch (error: any) {
+      results.push({ kind: 'skipped', name: `${g.first_name} ${g.last_name}`, reason: error.message || 'could not be invited' });
+    }
+  }
+  return results;
+}
+
 peopleRouter.post(
   '/students',
   allow(ROLES.leadership),
@@ -266,8 +369,10 @@ peopleRouter.post(
       }
       return created;
     });
+    // Parents are invited to the portal by default when a learner is enrolled.
+    const guardians = req.body?.notify_guardians === false ? [] : await notifyGuardiansOfEnrolment(req, student.id);
     res.status(201);
-    return { student };
+    return { student, guardians };
   })
 );
 
@@ -288,6 +393,7 @@ peopleRouter.post(
 
     const errors: Array<{ row: number; error: string }> = [];
     let created = 0;
+    let invited = 0;
     for (const [index, raw] of rows.entries()) {
       try {
         const className = str(raw.class)?.toLowerCase();
@@ -305,17 +411,22 @@ peopleRouter.post(
               guardianSchema
             )
           : null;
-        await database.transaction(async (tx) => {
+        const studentId = await database.transaction(async (tx) => {
           const student = await createStudent(tx, values, req.user);
           if (guardian) await linkGuardian(tx, student.id, { values: guardian }, str(raw.guardian_relationship) || 'Parent', true);
+          return student.id as string;
         });
         created += 1;
+        if (req.body?.notify_guardians === true && guardian) {
+          const notices = await notifyGuardiansOfEnrolment(req, studentId);
+          invited += notices.filter((n) => n.kind === 'invited').length;
+        }
       } catch (error: any) {
         errors.push({ row: index + 1, error: error.message || 'Invalid row' });
       }
     }
-    await audit(req.user, 'STUDENTS_IMPORTED', 'students', null, { created, failed: errors.length });
-    return { created, errors };
+    await audit(req.user, 'STUDENTS_IMPORTED', 'students', null, { created, failed: errors.length, invited });
+    return { created, errors, invited };
   })
 );
 
@@ -441,6 +552,7 @@ peopleRouter.get(
     }
     const { rows } = await database.query(
       `SELECT g.*, (g.user_id IS NOT NULL) AS has_login,
+              (SELECT u.status FROM users u WHERE u.id = g.user_id) AS login_status,
               COALESCE(json_agg(json_build_object('id', s.id, 'name', s.first_name || ' ' || s.last_name,
                 'relationship', sg.relationship, 'class_name', c.title)) FILTER (WHERE s.id IS NOT NULL), '[]') AS children
        FROM guardians g
@@ -471,7 +583,7 @@ peopleRouter.patch(
   })
 );
 
-/** Creates a parent-portal login for a guardian and returns a one-time temporary password. */
+/** Invites (or re-invites) a guardian to the parent portal. Optionally saves a new email first. */
 peopleRouter.post(
   '/guardians/:id/invite',
   allow(ROLES.leadership),
@@ -479,39 +591,45 @@ peopleRouter.post(
     const { rows } = await database.query<any>('SELECT * FROM guardians WHERE id = $1;', [req.params.id]);
     const guardian = rows[0];
     if (!guardian) throw notFound('Guardian');
-    if (guardian.user_id) throw conflict('This guardian already has a parent portal account.');
-    const email = str(req.body?.email)?.toLowerCase() || guardian.email;
-    if (!email) throw badRequest('Add an email address for this guardian before inviting them.');
+    const extra = validate(req.body || {}, { email: { type: 'email' } }, true);
+    if (extra.email && !guardian.user_id) {
+      await database.query('UPDATE guardians SET email = $1 WHERE id = $2;', [extra.email, guardian.id]);
+    }
+    const result = await inviteGuardian(req, guardian.id);
+    if (result.kind === 'skipped') throw conflict(`${result.name} ${result.reason}.`);
+    return result;
+  })
+);
 
-    const password = temporaryPassword();
-    const userId = newId('usr');
-    await database.transaction(async (tx) => {
-      await createUserAccount(tx, {
-        id: userId,
-        schoolId: req.user.school_id,
-        email,
-        password,
-        firstName: guardian.first_name,
-        lastName: guardian.last_name,
-        role: 'parent',
-        phone: guardian.phone,
-        mustChangePassword: true,
-      });
-      await tx.query('UPDATE guardians SET user_id = $1, email = $2 WHERE id = $3;', [userId, email, guardian.id]);
-      await tx.query(
-        `INSERT INTO message_outbox (id, channel, recipient, recipient_name, body, created_by)
-         VALUES ($1, 'sms', $2, $3, $4, $5);`,
-        [
-          newId('msg'),
-          guardian.phone,
-          `${guardian.first_name} ${guardian.last_name}`,
-          `Your parent portal account for ${req.user.school_name || 'our school'} is ready. Sign in with ${email}. Your temporary password will be shared by the school office.`,
-          req.user.name,
-        ]
-      );
-      await audit(req.user, 'PARENT_INVITED', 'guardians', guardian.id, { email }, tx);
-    });
-    return { email, temporary_password: password };
+/** Invites every guardian of an active learner who doesn't use the parent portal yet. */
+peopleRouter.post(
+  '/guardians/invite-all',
+  allow(ROLES.leadership),
+  handle(async (req) => {
+    const { rows } = await database.query<{ id: string }>(
+      `SELECT DISTINCT g.id FROM guardians g
+       JOIN student_guardians sg ON sg.guardian_id = g.id JOIN students s ON s.id = sg.student_id
+       LEFT JOIN users u ON u.id = g.user_id
+       WHERE s.status = 'active' AND (g.user_id IS NULL OR u.status = 'pending')
+       LIMIT 1000;`
+    );
+    const invited: GuardianNotice[] = [];
+    const skipped: Array<{ name: string; reason: string }> = [];
+    for (const row of rows) {
+      try {
+        const result = await inviteGuardian(req, row.id);
+        if (result.kind === 'skipped') skipped.push({ name: result.name, reason: result.reason });
+        else invited.push(result);
+      } catch (error: any) {
+        skipped.push({ name: row.id, reason: error.message });
+      }
+    }
+    await audit(req.user, 'PARENTS_INVITED', 'guardians', null, { invited: invited.length, skipped: skipped.length });
+    return {
+      invited: invited.length,
+      skipped,
+      links: invited.map((r: any) => ({ name: r.name, phone: r.phone, email: r.email, link: r.link, share_text: r.share_text, delivery: r.delivery })),
+    };
   })
 );
 
@@ -600,26 +718,77 @@ peopleRouter.get(
   })
 );
 
-async function inviteStaff(req: AuthedRequest, staff: any, role: string) {
+/** Creates a pending login for a staff record. The invitation is sent separately, after commit. */
+async function createStaffLogin(db: Queryable, req: AuthedRequest, staff: any, role: string) {
   if (!LOGIN_ROLES.includes(role as any)) throw badRequest('Choose a valid system role.');
-  if (!staff.email) throw badRequest('Add an email address before creating a login.');
-  const password = temporaryPassword();
+  if (!staff.email && !normalizePhone(staff.phone)) throw badRequest('Add an email address or phone number to send the invitation to.');
   const userId = newId('usr');
-  await createUserAccount(database, {
+  await createUserAccount(db, {
     id: userId,
     schoolId: req.user.school_id,
     email: staff.email,
-    password,
+    phone: staff.phone,
     firstName: staff.first_name,
     lastName: staff.last_name,
     role: role as any,
-    phone: staff.phone,
-    mustChangePassword: true,
+    invitedBy: req.user.name,
+    jobTitle: staff.job_title,
   });
-  await database.query('UPDATE teachers SET user_id = $1 WHERE id = $2;', [userId, staff.id]);
-  await audit(req.user, 'STAFF_LOGIN_CREATED', 'staff', staff.id, { role, email: staff.email });
-  return { email: staff.email, temporary_password: password, role };
+  await db.query('UPDATE teachers SET user_id = $1 WHERE id = $2;', [userId, staff.id]);
+  await audit(req.user, 'STAFF_LOGIN_CREATED', 'staff', staff.id, { role }, db);
+  return userId;
 }
+
+const STAFF_TYPE_FOR_ROLE: Record<string, 'teaching' | 'non_teaching'> = {
+  teacher: 'teaching',
+  principal: 'teaching',
+  deputy_principal: 'teaching',
+};
+
+/**
+ * One step "invite a colleague": creates the staff record and a pending login with the chosen
+ * role, then sends the invitation link by email/SMS.
+ */
+peopleRouter.post(
+  '/team/invite',
+  allow(['admin', 'super_admin', 'principal', 'deputy_principal']),
+  handle(async (req, res) => {
+    const values = validate(req.body, {
+      first_name: { type: 'string', required: true, max: 128, label: 'first name' },
+      last_name: { type: 'string', required: true, max: 128, label: 'last name' },
+      email: { type: 'email' },
+      phone: { type: 'phone' },
+      role: { type: 'enum', required: true, values: LOGIN_ROLES },
+      job_title: { type: 'string', max: 128, label: 'job title' },
+      department: { type: 'string', max: 128 },
+    });
+    if (!values.email && !values.phone) throw badRequest('Add an email address or phone number to send the invitation to.');
+    if (values.role === 'admin' && !hasRole(req.user, ['admin', 'super_admin', 'principal'])) {
+      throw forbidden('Only administrators can invite another administrator.');
+    }
+    const staff = {
+      id: newId('stf'),
+      staff_id: await nextNumber('staff', 'STF'),
+      first_name: values.first_name,
+      last_name: values.last_name,
+      email: values.email,
+      phone: values.phone,
+      job_title: values.job_title || null,
+      department: values.department || null,
+      staff_type: STAFF_TYPE_FOR_ROLE[values.role] || (values.role === 'admin' ? 'non_teaching' : 'non_teaching'),
+      status: 'active',
+      date_joined: new Date().toISOString().slice(0, 10),
+    };
+    const userId = await database.transaction(async (tx) => {
+      const insert = insertSql('teachers', staff);
+      await tx.query(insert.sql, insert.params);
+      await audit(req.user, 'STAFF_CREATED', 'staff', staff.id, { staff_id: staff.staff_id }, tx);
+      return createStaffLogin(tx, req, staff, values.role);
+    });
+    res.status(201);
+    return { staff_id: staff.id, invitation: await sendInvitation(req, req.user, userId) };
+  })
+);
 
 peopleRouter.post(
   '/staff',
@@ -635,16 +804,15 @@ peopleRouter.post(
       status: values.status || 'active',
       date_joined: values.date_joined || new Date().toISOString().slice(0, 10),
     };
-    const result = await database.transaction(async () => {
+    const loginRole = str(req.body?.login_role);
+    const { staff, userId } = await database.transaction(async (tx) => {
       const insert = insertSql('teachers', record);
-      const { rows } = await database.query(insert.sql, insert.params);
-      await audit(req.user, 'STAFF_CREATED', 'staff', record.id, { staff_id: record.staff_id });
-      const loginRole = str(req.body?.login_role);
-      const login = loginRole ? await inviteStaff(req, rows[0], loginRole) : null;
-      return { staff: rows[0], login };
+      const { rows } = await tx.query(insert.sql, insert.params);
+      await audit(req.user, 'STAFF_CREATED', 'staff', record.id, { staff_id: record.staff_id }, tx);
+      return { staff: rows[0], userId: loginRole ? await createStaffLogin(tx, req, rows[0], loginRole) : null };
     });
     res.status(201);
-    return result;
+    return { staff, invitation: userId ? await sendInvitation(req, req.user, userId) : null };
   })
 );
 
@@ -672,9 +840,13 @@ peopleRouter.patch(
           rows[0].user_id,
         ]);
       }
-      if (values.email) {
-        await database.query('UPDATE users SET email = $1 WHERE id = $2;', [values.email, rows[0].user_id]);
-        await updateDirectoryEmail(database, req.user.school_id, rows[0].user_id, values.email);
+      if (values.email !== undefined || values.phone !== undefined) {
+        const current = (await database.query<any>('SELECT email, phone FROM users WHERE id = $1;', [rows[0].user_id])).rows[0];
+        const email = values.email !== undefined ? values.email : current?.email;
+        const phone = values.phone !== undefined ? normalizePhone(values.phone) : current?.phone;
+        if (!email && !phone) throw badRequest('Keep an email address or phone number so this person can still sign in.');
+        await database.query('UPDATE users SET email = $1, phone = $2 WHERE id = $3;', [email, phone, rows[0].user_id]);
+        await syncDirectory(database, req.user.school_id, rows[0].user_id, email, phone);
       }
       if (values.status === 'exited' || values.status === 'suspended') {
         await database.query(`UPDATE users SET status = 'suspended' WHERE id = $1;`, [rows[0].user_id]);
@@ -690,9 +862,17 @@ peopleRouter.post(
   allow(ROLES.leadership),
   handle(async (req) => {
     const { rows } = await database.query<any>('SELECT * FROM teachers WHERE id = $1;', [req.params.id]);
-    if (!rows[0]) throw notFound('Staff member');
-    if (rows[0].user_id) throw conflict('This staff member already has a login.');
-    return inviteStaff(req, rows[0], str(req.body?.role) || (rows[0].staff_type === 'teaching' ? 'teacher' : 'staff'));
+    const staff = rows[0];
+    if (!staff) throw notFound('Staff member');
+    if (staff.user_id) {
+      const user = (await database.query<any>('SELECT status FROM users WHERE id = $1;', [staff.user_id])).rows[0];
+      if (user?.status !== 'pending') throw conflict('This staff member already has an active login.');
+      return sendInvitation(req, req.user, staff.user_id); // resend
+    }
+    const userId = await database.transaction((tx) =>
+      createStaffLogin(tx, req, staff, str(req.body?.role) || (staff.staff_type === 'teaching' ? 'teacher' : 'staff'))
+    );
+    return sendInvitation(req, req.user, userId);
   })
 );
 
@@ -705,8 +885,9 @@ peopleRouter.get(
   allow(['admin', 'super_admin', 'principal']),
   handle(async () => {
     const { rows } = await database.query(
-      `SELECT id, email, first_name, last_name, role, status, phone, last_login_at, created_at, must_change_password
-       FROM users ORDER BY role, first_name;`
+      `SELECT id, email, first_name, last_name, role, status, phone, last_login_at, created_at, must_change_password,
+              invited_at, invited_by, job_title
+       FROM users ORDER BY (status = 'pending') DESC, role, first_name;`
     );
     return { users: rows };
   })
@@ -741,17 +922,17 @@ peopleRouter.post(
   '/users/:id/reset-password',
   allow(['admin', 'super_admin', 'principal']),
   handle(async (req) => {
-    const password = temporaryPassword();
-    const hash = await bcrypt.hash(password, 12);
-    const { rows } = await database.query<any>(
-      `UPDATE users SET password_hash = $1, must_change_password = TRUE, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $2 RETURNING email;`,
-      [hash, req.params.id]
-    );
-    if (!rows[0]) throw notFound('User');
-    await audit(req.user, 'PASSWORD_RESET', 'users', String(req.params.id));
-    return { email: rows[0].email, temporary_password: password };
+    // Sends a one-time reset link (or a fresh invitation for someone who never joined).
+    const result = await sendPasswordReset(req, req.user.name, req.user.school_id, String(req.params.id));
+    await audit(req.user, 'PASSWORD_RESET_LINK_SENT', 'users', String(req.params.id));
+    return result;
   })
+);
+
+peopleRouter.post(
+  '/users/:id/resend-invite',
+  allow(['admin', 'super_admin', 'principal', 'deputy_principal']),
+  handle(async (req) => sendInvitation(req, req.user, String(req.params.id)))
 );
 
 /* ================================================================== */
@@ -868,6 +1049,7 @@ peopleRouter.post(
       await audit(req.user, 'APPLICATION_ENROLLED', 'admissions', app.id, { student_id: student.id }, tx);
       return student;
     });
-    return { student: result };
+    const guardians = req.body?.notify_guardians === false ? [] : await notifyGuardiansOfEnrolment(req, result.id);
+    return { student: result, guardians };
   })
 );

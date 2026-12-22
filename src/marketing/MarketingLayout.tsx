@@ -146,7 +146,11 @@ function MarketingFooter() {
       <div className="border-t border-line">
         <div className="mx-auto flex max-w-7xl flex-col gap-2 px-4 py-5 text-xs text-muted sm:flex-row sm:justify-between sm:px-6 lg:px-8">
           <span>© {year} {BRAND.name}. All rights reserved.</span>
-          <span>Each school’s data is kept in its own isolated database schema.</span>
+          <span className="flex flex-wrap gap-x-4 gap-y-1">
+            <Link to="/terms" className="hover:text-ink">Terms of Service</Link>
+            <Link to="/privacy" className="hover:text-ink">Privacy Policy</Link>
+            <span>Each school’s data is kept in its own isolated database.</span>
+          </span>
         </div>
       </div>
     </footer>

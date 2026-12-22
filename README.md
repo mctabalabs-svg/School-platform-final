@@ -47,6 +47,7 @@ Pushing to `main` deploys automatically. `vercel.json` builds the frontend and r
 ### Integrations
 
 - **M-Pesa (Daraja STK push):** set `MPESA_CONSUMER_KEY`, `MPESA_CONSUMER_SECRET`, `MPESA_SHORTCODE`, `MPESA_PASSKEY` and `MPESA_ENVIRONMENT`. Safaricom calls back to `APP_URL/api/payments/mpesa/callback`, which must be reachable over HTTPS. Without keys, payments run in a clearly labelled test mode (development only). With keys, failures are reported and never faked.
+- **Email (Resend):** set `RESEND_API_KEY` and `EMAIL_FROM` to send invitations, password resets and welcome emails. Without them, the app shows each link with one-tap WhatsApp/SMS/email sharing.
 - **SMS (Africa's Talking):** set `AT_USERNAME`, `AT_API_KEY` and optionally `AT_SENDER_ID`. Without them, messages are kept in the outbox as *queued*.
 
 ## What's included
@@ -56,6 +57,7 @@ Pushing to `main` deploys automatically. `vercel.json` builds the frontend and r
 | **Marketing & onboarding** | Landing page, pricing, FAQ, walkthrough requests, two-step school sign-up with a 30-day trial, and a setup checklist on the dashboard. |
 | **Admissions** | A public application page per school (`/apply/<school>`), a review pipeline (submitted → reviewing → interview → accepted), and one-click enrolment that creates the learner and guardian. |
 | **Learners** | Full profiles (UPI/NEMIS, medical, boarding, transport), guardians with sibling linking, CSV import, promotion and graduation, CSV export. |
+| **Invitations** | The admin signs up, then invites staff with a personal, expiring link (by email, SMS or one-tap WhatsApp). Each person sets their own password and sees only what their role allows. Enrolling a learner invites the parent automatically, and parents can sign in with their phone number. Includes bulk parent invitations, resends, reset links and self-service forgot-password. |
 | **Staff & access** | Staff register (TSC numbers, contracts, salary visible to finance only) and logins with roles: admin, principal, deputy, teacher, bursar, librarian, nurse, staff. Temporary passwords must be changed at first sign-in. |
 | **Academics** | Academic years and terms, classes and streams (bulk creation), subjects, teacher–subject assignments, a timetable with teacher and room clash detection, and an editable bell schedule. |
 | **Attendance** | One-tap class registers (present/late/absent/excused), a school-wide register-completion view, and trends. |

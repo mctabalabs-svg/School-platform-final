@@ -173,7 +173,7 @@ const FEATURES = [
   { icon: FileSpreadsheet, title: 'Gradebook & report cards', text: 'Weighted assessments, CBC ratings (EE/ME/AE/BE), class broadsheets with positions and printable report cards.' },
   { icon: Wallet, title: 'Fees & finance', text: 'Fee structures, bulk invoicing, receipts for cash, bank and M-Pesa, statements, defaulter lists and expenses.' },
   { icon: MessageSquare, title: 'Communication', text: 'Announcements to staff, parents or learners and bulk SMS to a class, all parents or fee defaulters.' },
-  { icon: Users, title: 'Staff & HR', text: 'A staff register with TSC numbers, contracts and roles — and secure logins with the right access for each person.' },
+  { icon: Users, title: 'Staff & invitations', text: 'Invite colleagues with a personal link — no passwords to hand out. A staff register with TSC numbers, contracts and role-based access.' },
   { icon: BookOpen, title: 'Library', text: 'Catalogue, issue and return books, track who has what and calculate overdue fines automatically.' },
   { icon: Bus, title: 'Transport & boarding', text: 'Routes, vehicles, drivers and stops; dormitories, capacity and allocations for boarding schools.' },
   { icon: HeartPulse, title: 'Welfare', text: 'Discipline records and clinic visits, with allergies and medical notes visible to the people who need them.' },
@@ -209,7 +209,7 @@ const PORTALS = [
   { id: 'leaders', label: 'Leadership', title: 'See the whole school at a glance', points: ['Live attendance and registers outstanding', 'Collections, balances and defaulters', 'Admissions pipeline and enrolment by grade', 'Full audit trail of every change'] },
   { id: 'teachers', label: 'Teachers', title: 'Less admin, more teaching', points: ['Today’s lessons and classes on one screen', 'Take a register in under a minute', 'Enter marks once — grades and positions are automatic', 'Write report card comments in place'] },
   { id: 'bursar', label: 'Bursar', title: 'Fees that reconcile themselves', points: ['Bill a whole term in one click', 'M-Pesa payments receipted automatically', 'Duplicate references are blocked', 'Statements parents can see any time'] },
-  { id: 'parents', label: 'Parents', title: 'Everything about their child, on their phone', points: ['Fee balance and pay by M-Pesa', 'Report cards, results and attendance', 'Homework, timetable and school calendar', 'Announcements from the school'] },
+  { id: 'parents', label: 'Parents', title: 'Everything about their child, on their phone', points: ['Invited by SMS the moment their child is enrolled', 'Sign in with a phone number — no email needed', 'Fee balance and pay by M-Pesa', 'Report cards, results, attendance and homework'] },
 ];
 
 function Portals() {
@@ -307,8 +307,8 @@ function Spotlight() {
 function HowItWorks() {
   const steps = [
     { n: '01', title: 'Create your school', text: 'Sign up in two minutes. We set up your terms, subjects and bell schedule for you.' },
-    { n: '02', title: 'Bring in your data', text: 'Add classes, import learners from Excel and invite staff with the right roles.' },
-    { n: '03', title: 'Go live with parents', text: 'Bill the term, invite parents to the portal and start collecting fees by M-Pesa.' },
+    { n: '02', title: 'Invite your team', text: 'Send teachers, the bursar and staff a personal link by WhatsApp, SMS or email. Each sees only what their role needs.' },
+    { n: '03', title: 'Enrol learners — parents join automatically', text: 'Import from Excel or enrol one by one. Each parent gets an SMS link to the portal, and you start collecting fees by M-Pesa.' },
   ];
   return (
     <section className="bg-white py-20 sm:py-28">

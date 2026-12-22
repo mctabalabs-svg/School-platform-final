@@ -1,10 +1,11 @@
 import { FormEvent, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Copy, ExternalLink, KeyRound, Pencil, Plus, UserPlus, Users, UsersRound } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Copy, Download, ExternalLink, Pencil, Plus, Send, UserPlus, Users, UsersRound, X } from 'lucide-react';
+import { InviteShare, wasDelivered } from '../InviteShare';
 import { ROLE_LABELS, can, useAuth } from '../../lib/auth';
 import { api, qs } from '../../lib/api';
 import { useApi, useDebounced } from '../../lib/useApi';
-import { formatDate, formatMoney, timeAgo, titleCase } from '../../lib/format';
+import { downloadCsv, formatDate, formatMoney, timeAgo, titleCase } from '../../lib/format';
 import {
   Avatar,
   Badge,
@@ -20,8 +21,7 @@ import {
   Modal,
   Notice,
   PageHeader,
-  SearchInput,
-  SecretReveal,
+  SearchInput,
   Select,
   Table,
   Tabs,
@@ -144,7 +144,8 @@ function ApplicationModal({ application: a, onClose, onChange }: { application: 
     setError('');
     try {
       const data = await api.post(`/admissions/${a.id}/enroll`, { class_id: classId });
-      toast(`${a.first_name} is now enrolled`);
+      const invited = (data.guardians || []).filter((g: any) => g.kind === "invited").length;
+      toast(invited ? `${a.first_name} is enrolled — the parent has been invited to the portal` : `${a.first_name} is now enrolled`);
       navigate(`/app/students/${data.student.id}`);
     } catch (err: any) {
       setError(err.message);
@@ -255,13 +256,21 @@ export function Guardians() {
   const debounced = useDebounced(search);
   const { data, loading, error, reload } = useApi<any>(`/guardians${qs({ search: debounced })}`);
   const [inviting, setInviting] = useState<any>(null);
+  const [bulk, setBulk] = useState(false);
   const focus = params.get('focus');
   const canManage = can(user, 'leadership');
-  const withLogin = (data?.guardians || []).filter((g: any) => g.has_login).length;
+  const list = data?.guardians || [];
+  const active = list.filter((g: any) => g.login_status === 'active').length;
+  const pending = list.filter((g: any) => g.login_status === 'pending').length;
+  const notInvited = list.filter((g: any) => !g.has_login).length;
 
   return (
     <div>
-      <PageHeader title="Parents & guardians" description={data ? `${data.guardians.length} guardians · ${withLogin} using the parent portal` : undefined} />
+      <PageHeader
+        title="Parents & guardians"
+        description={data ? `${list.length} guardians · ${active} using the parent portal · ${pending} invited · ${notInvited} not yet invited` : undefined}
+        actions={canManage && notInvited + pending > 0 && <Button icon={<Send className="h-4 w-4" />} onClick={() => setBulk(true)}>Invite all parents</Button>}
+      />
       <SearchInput value={search} onChange={setSearch} placeholder="Search by name, phone or email" className="mb-4 max-w-md" />
       <Card padded={false}>
         {loading && !data ? <Loading /> : error ? <div className="p-5"><ErrorState message={error} onRetry={reload} /></div> : !data.guardians.length ? (
@@ -288,10 +297,14 @@ export function Guardians() {
                       ))}
                     </div>
                   </Td>
-                  <Td>{g.has_login ? <Badge tone="green">Active</Badge> : <Badge>Not invited</Badge>}</Td>
+                  <Td>{g.login_status === 'active' ? <Badge tone="green">Using portal</Badge> : g.login_status === 'pending' ? <Badge tone="gold">Invited</Badge> : <Badge>Not invited</Badge>}</Td>
                   {canManage && (
                     <Td align="right">
-                      {!g.has_login && <Button size="sm" variant="secondary" icon={<KeyRound className="h-3.5 w-3.5" />} onClick={() => setInviting(g)}>Invite</Button>}
+                      {g.login_status !== 'active' && (
+                        <Button size="sm" variant="secondary" icon={<Send className="h-3.5 w-3.5" />} onClick={() => setInviting(g)}>
+                          {g.login_status === 'pending' ? 'Resend' : 'Invite'}
+                        </Button>
+                      )}
                     </Td>
                   )}
                 </Tr>
@@ -301,7 +314,210 @@ export function Guardians() {
         )}
       </Card>
       {inviting && <InviteGuardianModal guardian={inviting} onClose={() => setInviting(null)} onDone={reload} />}
+      {bulk && <BulkParentInviteModal count={notInvited + pending} onClose={() => setBulk(false)} onDone={reload} />}
     </div>
+  );
+}
+
+function BulkParentInviteModal({ count, onClose, onDone }: { count: number; onClose: () => void; onDone: () => void }) {
+  const [result, setResult] = useState<any>(null);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState('');
+  const send = async () => {
+    setSending(true);
+    setError('');
+    try {
+      setResult(await api.post('/guardians/invite-all'));
+      onDone();
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setSending(false);
+    }
+  };
+  const delivered = result ? result.links.filter((l: any) => wasDelivered(l.delivery)).length : 0;
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      size="lg"
+      title="Invite parents to the portal"
+      footer={
+        result ? (
+          <>
+            {result.links.length > 0 && (
+              <Button variant="secondary" icon={<Download className="h-4 w-4" />} onClick={() => downloadCsv('parent-invitations.csv', result.links.map((l: any) => ({ name: l.name, phone: l.phone, email: l.email, link: l.link, delivered: wasDelivered(l.delivery) ? 'yes' : 'no' })))}>
+                Download links (CSV)
+              </Button>
+            )}
+            <Button onClick={onClose}>Done</Button>
+          </>
+        ) : (
+          <>
+            <Button variant="secondary" onClick={onClose}>Cancel</Button>
+            <Button onClick={send} loading={sending} icon={<Send className="h-4 w-4" />}>Send {count} invitations</Button>
+          </>
+        )
+      }
+    >
+      {result ? (
+        <div className="space-y-4">
+          <Notice tone={delivered === result.invited ? 'success' : 'info'}>
+            {result.invited} invitations created. {delivered} delivered by SMS or email
+            {delivered < result.invited ? ' — share the rest by WhatsApp below, or download the list.' : '.'}
+          </Notice>
+          {result.skipped.length > 0 && (
+            <details className="rounded-xl border border-line p-3 text-sm">
+              <summary className="cursor-pointer font-semibold">{result.skipped.length} guardians skipped</summary>
+              <ul className="mt-2 space-y-1 text-muted">
+                {result.skipped.map((s: any, i: number) => (
+                  <li key={i}>{s.name}: {s.reason}</li>
+                ))}
+              </ul>
+            </details>
+          )}
+          <div className="max-h-[50vh] space-y-2 overflow-y-auto">
+            {result.links.filter((l: any) => !wasDelivered(l.delivery)).map((l: any, i: number) => (
+              <InviteShare key={i} invitation={l} compact />
+            ))}
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-4 text-sm text-muted">
+          <p>
+            Every parent or guardian of an active learner who isn’t using the portal yet will receive a personal link by SMS (and email where we have one). Parents who were already
+            invited get a fresh link.
+          </p>
+          <ul className="space-y-2">
+            {['See fee balances and pay by M-Pesa', 'View report cards, results and attendance', 'Follow homework, the timetable and school announcements'].map((t) => (
+              <li key={t} className="flex items-center gap-2 text-ink">
+                <CheckCircle2 className="h-4 w-4 text-brand-600" /> {t}
+              </li>
+            ))}
+          </ul>
+          {error && <Notice tone="error">{error}</Notice>}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+/* ================================================================== */
+/* Invite team                                                          */
+/* ================================================================== */
+
+type InviteRow = { first_name: string; last_name: string; contact: string; role: string; job_title: string };
+const emptyRow = (): InviteRow => ({ first_name: '', last_name: '', contact: '', role: 'teacher', job_title: '' });
+
+const ROLE_HINTS: Record<string, string> = {
+  teacher: 'Their classes, registers, gradebook and timetable',
+  accountant: 'Fees, invoices, receipts and expenses',
+  principal: 'The whole school, including finance',
+  deputy_principal: 'Academics, people and discipline',
+  admin: 'Everything, including settings and users',
+  librarian: 'The library catalogue and loans',
+  nurse: 'Clinic visits and learners’ health notes',
+  staff: 'Announcements, calendar and timetable',
+};
+
+/** Invite one or more colleagues at once; each gets a personal link for their role. */
+export function InviteTeamModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const { user } = useAuth();
+  const [rows, setRows] = useState<InviteRow[]>([emptyRow()]);
+  const [results, setResults] = useState<Array<{ row: InviteRow; invitation?: any; error?: string }> | null>(null);
+  const [sending, setSending] = useState(false);
+  const roles = LOGIN_ROLES.filter((r) => r !== 'admin' || ['admin', 'super_admin', 'principal'].includes(user!.role));
+  const update = (i: number, key: keyof InviteRow, value: string) => setRows((list) => list.map((r, j) => (j === i ? { ...r, [key]: value } : r)));
+  const ready = rows.filter((r) => r.first_name.trim() && r.last_name.trim() && r.contact.trim());
+
+  const send = async () => {
+    setSending(true);
+    const out: Array<{ row: InviteRow; invitation?: any; error?: string }> = [];
+    for (const row of ready) {
+      const isEmail = row.contact.includes('@');
+      try {
+        const data = await api.post('/team/invite', {
+          first_name: row.first_name,
+          last_name: row.last_name,
+          role: row.role,
+          job_title: row.job_title || undefined,
+          ...(isEmail ? { email: row.contact } : { phone: row.contact }),
+        });
+        out.push({ row, invitation: data.invitation });
+      } catch (err: any) {
+        out.push({ row, error: err.message });
+      }
+    }
+    setResults(out);
+    setSending(false);
+    onDone();
+  };
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      size="xl"
+      title={results ? 'Invitations sent' : 'Invite your team'}
+      description={results ? undefined : 'Each person gets a personal link to choose their password. They’ll only see what their role allows.'}
+      footer={
+        results ? (
+          <>
+            <Button variant="secondary" onClick={() => { setResults(null); setRows([emptyRow()]); }}>Invite more</Button>
+            <Button onClick={onClose}>Done</Button>
+          </>
+        ) : (
+          <>
+            <Button variant="secondary" onClick={onClose}>Cancel</Button>
+            <Button onClick={send} loading={sending} disabled={!ready.length} icon={<Send className="h-4 w-4" />}>
+              Send {ready.length || ''} invitation{ready.length === 1 ? '' : 's'}
+            </Button>
+          </>
+        )
+      }
+    >
+      {results ? (
+        <div className="space-y-3">
+          {results.map((r, i) =>
+            r.invitation ? (
+              <InviteShare key={i} invitation={r.invitation} />
+            ) : (
+              <Notice key={i} tone="error">
+                <strong>{r.row.first_name} {r.row.last_name}:</strong> {r.error}
+              </Notice>
+            )
+          )}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <div className="hidden grid-cols-[1fr_1fr_1.3fr_1fr_auto] gap-2 px-1 text-[11px] font-semibold uppercase text-muted md:grid">
+            <span>First name</span>
+            <span>Last name</span>
+            <span>Email or phone</span>
+            <span>Role</span>
+            <span />
+          </div>
+          {rows.map((row, i) => (
+            <div key={i} className="rounded-xl border border-line p-3 md:border-0 md:p-0">
+              <div className="grid gap-2 md:grid-cols-[1fr_1fr_1.3fr_1fr_auto] md:items-center">
+                <Input value={row.first_name} onChange={(e) => update(i, 'first_name', e.target.value)} placeholder="First name" aria-label="First name" autoFocus={i === rows.length - 1} />
+                <Input value={row.last_name} onChange={(e) => update(i, 'last_name', e.target.value)} placeholder="Last name" aria-label="Last name" />
+                <Input value={row.contact} onChange={(e) => update(i, 'contact', e.target.value)} placeholder="name@school.ac.ke or 0712…" aria-label="Email or phone" />
+                <Select value={row.role} onChange={(e) => update(i, 'role', e.target.value)} aria-label="Role">
+                  {roles.map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
+                </Select>
+                <Button size="sm" variant="ghost" aria-label="Remove row" icon={<X className="h-4 w-4" />} onClick={() => setRows((list) => (list.length > 1 ? list.filter((_, j) => j !== i) : [emptyRow()]))} />
+              </div>
+              <p className="mt-1 px-1 text-[11px] text-muted">{ROLE_LABELS[row.role as keyof typeof ROLE_LABELS]} access: {ROLE_HINTS[row.role]}</p>
+            </div>
+          ))}
+          <Button size="sm" variant="secondary" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setRows((list) => [...list, emptyRow()])}>
+            Add another person
+          </Button>
+          <Notice tone="info">Links expire after 7 days. You can resend them any time from Settings → Users &amp; access.</Notice>
+        </div>
+      )}
+    </Modal>
   );
 }
 
@@ -317,15 +533,26 @@ export function Staff() {
   const [status, setStatus] = useState('active');
   const debounced = useDebounced(search);
   const { data, loading, error, reload } = useApi<any>(`/staff${qs({ search: debounced, staff_type: type, status })}`);
+  const [params, setParams] = useSearchParams();
   const [adding, setAdding] = useState(false);
+  const inviting = params.get('invite') === '1';
+  const setInviting = (open: boolean) => setParams(open ? { invite: '1' } : {});
   const canManage = can(user, 'leadership');
+  const pendingCount = (data?.staff || []).filter((s: any) => s.login_status === 'pending').length;
 
   return (
     <div>
       <PageHeader
         title="Staff"
-        description={data ? `${data.staff.length} ${status === 'all' ? '' : status} staff members` : undefined}
-        actions={canManage && <Button icon={<Plus className="h-4 w-4" />} onClick={() => setAdding(true)}>Add staff member</Button>}
+        description={data ? `${data.staff.length} ${status === 'all' ? '' : status} staff members${pendingCount ? ` · ${pendingCount} invitation${pendingCount > 1 ? 's' : ''} pending` : ''}` : undefined}
+        actions={
+          canManage && (
+            <>
+              <Button variant="secondary" icon={<Plus className="h-4 w-4" />} onClick={() => setAdding(true)}>Add staff record</Button>
+              <Button icon={<Send className="h-4 w-4" />} onClick={() => setInviting(true)}>Invite team</Button>
+            </>
+          )
+        }
       />
       <div className="mb-4 grid gap-3 sm:grid-cols-[minmax(0,1fr)_180px_160px]">
         <SearchInput value={search} onChange={setSearch} placeholder="Search by name or staff number" />
@@ -353,7 +580,15 @@ export function Staff() {
                   <Td><span className="block">{s.job_title || (s.staff_type === 'teaching' ? 'Teacher' : 'Support staff')}</span>{s.class_teacher_of && <span className="text-xs text-muted">Class teacher · {s.class_teacher_of}</span>}</Td>
                   <Td className="text-muted">{s.department || '—'}</Td>
                   <Td><span className="block">{s.phone || '—'}</span><span className="text-xs text-muted">{s.email}</span></Td>
-                  <Td>{s.login_role ? <Badge tone={s.login_status === 'active' ? 'green' : 'red'}>{ROLE_LABELS[s.login_role as keyof typeof ROLE_LABELS] || s.login_role}</Badge> : <Badge>No login</Badge>}</Td>
+                  <Td>
+                    {!s.login_role ? (
+                      <Badge>No login</Badge>
+                    ) : s.login_status === 'pending' ? (
+                      <Badge tone="gold">Invited · {ROLE_LABELS[s.login_role as keyof typeof ROLE_LABELS] || s.login_role}</Badge>
+                    ) : (
+                      <Badge tone={s.login_status === 'active' ? 'green' : 'red'}>{ROLE_LABELS[s.login_role as keyof typeof ROLE_LABELS] || s.login_role}</Badge>
+                    )}
+                  </Td>
                   {'basic_salary' in s && <Td align="right">{s.basic_salary ? formatMoney(s.basic_salary, settings.currency) : '—'}</Td>}
                 </Tr>
               ))}
@@ -362,6 +597,7 @@ export function Staff() {
         )}
       </Card>
       {adding && <StaffFormModal onClose={() => setAdding(false)} onSaved={(id) => navigate(`/app/staff/${id}`)} />}
+      {inviting && <InviteTeamModal onClose={() => setInviting(false)} onDone={reload} />}
     </div>
   );
 }
@@ -396,7 +632,7 @@ function StaffFormModal({ staff, onClose, onSaved }: { staff?: any; onClose: () 
         onSaved(staff.id);
       } else {
         const data = await api.post('/staff', { ...payload, login_role: loginRole || undefined });
-        if (data.login) setCreated(data);
+        if (data.invitation) setCreated(data);
         else {
           toast(`${form.first_name} added to staff`);
           onSaved(data.staff.id);
@@ -411,10 +647,12 @@ function StaffFormModal({ staff, onClose, onSaved }: { staff?: any; onClose: () 
 
   if (created) {
     return (
-      <Modal open onClose={() => onSaved(created.staff.id)} size="sm" title="Staff member added" footer={<Button onClick={() => onSaved(created.staff.id)}>Done</Button>}>
+      <Modal open onClose={() => onSaved(created.staff.id)} title="Staff member added" footer={<Button onClick={() => onSaved(created.staff.id)}>Done</Button>}>
         <div className="space-y-4">
-          <Notice tone="success">{created.staff.first_name} can now sign in as <strong>{ROLE_LABELS[created.login.role as keyof typeof ROLE_LABELS]}</strong> with <strong>{created.login.email}</strong>.</Notice>
-          <SecretReveal label="Temporary password" value={created.login.temporary_password} />
+          <Notice tone="success">
+            {created.staff.first_name} has been invited as <strong>{ROLE_LABELS[created.invitation.role as keyof typeof ROLE_LABELS]}</strong>. They’ll choose their own password from the link.
+          </Notice>
+          <InviteShare invitation={created.invitation} />
         </div>
       </Modal>
     );
@@ -425,7 +663,7 @@ function StaffFormModal({ staff, onClose, onSaved }: { staff?: any; onClose: () 
       <form id="staff-form" onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
         <Field label="First name" required><Input value={form.first_name} onChange={set('first_name')} required /></Field>
         <Field label="Last name" required><Input value={form.last_name} onChange={set('last_name')} required /></Field>
-        <Field label="Email" hint="Needed to give them a login."><Input type="email" value={form.email} onChange={set('email')} /></Field>
+        <Field label="Email" hint="Email or phone is needed to send a login invitation."><Input type="email" value={form.email} onChange={set('email')} /></Field>
         <Field label="Phone"><Input type="tel" value={form.phone} onChange={set('phone')} /></Field>
         <Field label="Staff type"><Select value={form.staff_type} onChange={set('staff_type')}><option value="teaching">Teaching</option><option value="non_teaching">Support / non-teaching</option></Select></Field>
         <Field label="Job title"><Input value={form.job_title} onChange={set('job_title')} placeholder="e.g. Head of Mathematics, Bursar, Driver" /></Field>
@@ -441,7 +679,7 @@ function StaffFormModal({ staff, onClose, onSaved }: { staff?: any; onClose: () 
         <Field label="Qualifications" className="sm:col-span-2"><Textarea value={form.qualifications} onChange={set('qualifications')} /></Field>
         {editing && <Field label="Status"><Select value={form.status} onChange={set('status')}>{['active', 'on_leave', 'suspended', 'exited'].map((s) => <option key={s} value={s}>{titleCase(s)}</option>)}</Select></Field>}
         {!editing && (
-          <Field label="System access" className="sm:col-span-2" hint="Creates a login with a temporary password you can share with them.">
+          <Field label="System access" className="sm:col-span-2" hint="Sends them a personal invitation link to set up their account.">
             <Select value={loginRole} onChange={(e) => setLoginRole(e.target.value)}>
               <option value="">No login for now</option>
               {LOGIN_ROLES.map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
@@ -480,7 +718,11 @@ export function StaffProfile() {
           </div>
           {canManage && (
             <div className="flex gap-2">
-              {!s.user_id && <Button variant="secondary" icon={<KeyRound className="h-4 w-4" />} onClick={() => setInviting(true)}>Create login</Button>}
+              {(!s.user_id || s.login_status === 'pending') && (
+                <Button variant="secondary" icon={<Send className="h-4 w-4" />} onClick={() => setInviting(true)}>
+                  {s.login_status === 'pending' ? 'Resend invitation' : 'Invite to sign in'}
+                </Button>
+              )}
               <Button variant="secondary" icon={<Pencil className="h-4 w-4" />} onClick={() => setEditing(true)}>Edit</Button>
             </div>
           )}
@@ -506,7 +748,7 @@ export function StaffProfile() {
             ['Email', s.email],
             ['Phone', s.phone],
             ['Emergency contact', s.emergency_contact],
-            ['System role', s.login_role ? ROLE_LABELS[s.login_role as keyof typeof ROLE_LABELS] : 'No login'],
+            ['System role', s.login_role ? `${ROLE_LABELS[s.login_role as keyof typeof ROLE_LABELS]}${s.login_status === 'pending' ? ' (invitation pending)' : ''}` : 'No login'],
             ['Last sign-in', s.last_login_at ? timeAgo(s.last_login_at) : 'Never'],
           ]} />
         </Card>
@@ -530,6 +772,7 @@ export function StaffProfile() {
 }
 
 function StaffInviteModal({ staff, onClose, onDone }: { staff: any; onClose: () => void; onDone: () => void }) {
+  const resending = staff.login_status === 'pending';
   const [role, setRole] = useState(staff.staff_type === 'teaching' ? 'teacher' : 'staff');
   const [result, setResult] = useState<any>(null);
   const [saving, setSaving] = useState(false);
@@ -547,18 +790,24 @@ function StaffInviteModal({ staff, onClose, onDone }: { staff: any; onClose: () 
     }
   };
   return (
-    <Modal open onClose={onClose} size="sm" title={`Create a login for ${staff.first_name}`} footer={result ? <Button onClick={onClose}>Done</Button> : <><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={submit} loading={saving}>Create login</Button></>}>
+    <Modal
+      open
+      onClose={onClose}
+      title={resending ? `Resend ${staff.first_name}’s invitation` : `Invite ${staff.first_name} to sign in`}
+      footer={result ? <Button onClick={onClose}>Done</Button> : <><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={submit} loading={saving} icon={<Send className="h-4 w-4" />}>{resending ? 'Send a new link' : 'Send invitation'}</Button></>}
+    >
       {result ? (
-        <div className="space-y-4">
-          <Notice tone="success">They can sign in with <strong>{result.email}</strong>.</Notice>
-          <SecretReveal label="Temporary password" value={result.temporary_password} />
-        </div>
+        <InviteShare invitation={result} />
       ) : (
         <div className="space-y-4">
-          {!staff.email && <Notice tone="warning">Add an email address to this staff record first.</Notice>}
-          <Field label="Role" hint="Controls what they can see and do.">
-            <Select value={role} onChange={(e) => setRole(e.target.value)}>{LOGIN_ROLES.map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}</Select>
-          </Field>
+          {!staff.email && !staff.phone && <Notice tone="warning">Add an email address or phone number to this staff record first.</Notice>}
+          {resending ? (
+            <p className="text-sm text-muted">The earlier link stops working and a new one is sent to {[staff.email, staff.phone].filter(Boolean).join(' and ')}.</p>
+          ) : (
+            <Field label="Role" hint={ROLE_HINTS[role]}>
+              <Select value={role} onChange={(e) => setRole(e.target.value)}>{LOGIN_ROLES.map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}</Select>
+            </Field>
+          )}
           {error && <Notice tone="error">{error}</Notice>}
         </div>
       )}

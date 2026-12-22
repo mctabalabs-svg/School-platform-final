@@ -1,6 +1,7 @@
 import { FormEvent, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, FileText, KeyRound, Pencil, Plus, Trash2, UserPlus, Wallet } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, FileText, Pencil, Plus, Send, Trash2, UserPlus, Wallet } from 'lucide-react';
+import { InviteShare } from '../InviteShare';
 import { can, useAuth } from '../../lib/auth';
 import { api } from '../../lib/api';
 import { useApi } from '../../lib/useApi';
@@ -20,8 +21,7 @@ import {
   Loading,
   Modal,
   Notice,
-  Progress,
-  SecretReveal,
+  Progress,
   Select,
   Table,
   Tabs,
@@ -229,7 +229,8 @@ function GuardiansTab({ student, guardians, canManage, onChange }: { student: an
                     {g.first_name} {g.last_name}
                   </p>
                   {g.is_primary && <Badge tone="green">Primary</Badge>}
-                  {g.has_login && <Badge tone="blue">Portal access</Badge>}
+                  {g.login_status === 'active' && <Badge tone="blue">Using parent portal</Badge>}
+                  {g.login_status === 'pending' && <Badge tone="gold">Invited</Badge>}
                 </div>
                 <p className="text-sm text-muted">{g.relationship}</p>
                 <div className="mt-3 space-y-1 text-sm">
@@ -241,9 +242,9 @@ function GuardiansTab({ student, guardians, canManage, onChange }: { student: an
             </div>
             {canManage && (
               <div className="mt-4 flex flex-wrap gap-2 border-t border-line pt-4">
-                {!g.has_login && (
-                  <Button size="sm" variant="secondary" icon={<KeyRound className="h-3.5 w-3.5" />} onClick={() => setInviting(g)}>
-                    Give portal access
+                {g.login_status !== 'active' && (
+                  <Button size="sm" variant="secondary" icon={<Send className="h-3.5 w-3.5" />} onClick={() => setInviting(g)}>
+                    {g.login_status === 'pending' ? 'Resend invitation' : 'Invite to parent portal'}
                   </Button>
                 )}
                 <Button
@@ -322,6 +323,7 @@ function AddGuardianModal({ studentId, onClose, onDone }: { studentId: string; o
 }
 
 export function InviteGuardianModal({ guardian, onClose, onDone }: { guardian: any; onClose: () => void; onDone: () => void }) {
+  const pending = guardian.login_status === 'pending';
   const [email, setEmail] = useState(guardian.email || '');
   const [result, setResult] = useState<any>(null);
   const [saving, setSaving] = useState(false);
@@ -330,7 +332,7 @@ export function InviteGuardianModal({ guardian, onClose, onDone }: { guardian: a
     setSaving(true);
     setError('');
     try {
-      const data = await api.post(`/guardians/${guardian.id}/invite`, { email });
+      const data = await api.post(`/guardians/${guardian.id}/invite`, email && email !== guardian.email ? { email } : {});
       setResult(data);
       onDone();
     } catch (err: any) {
@@ -343,21 +345,22 @@ export function InviteGuardianModal({ guardian, onClose, onDone }: { guardian: a
     <Modal
       open
       onClose={onClose}
-      size="sm"
-      title={`Parent portal for ${guardian.first_name}`}
-      footer={result ? <Button onClick={onClose}>Done</Button> : <><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={submit} loading={saving} disabled={!email}>Create login</Button></>}
+      title={pending ? `Resend ${guardian.first_name}’s invitation` : `Invite ${guardian.first_name} to the parent portal`}
+      footer={result ? <Button onClick={onClose}>Done</Button> : <><Button variant="secondary" onClick={onClose}>Cancel</Button><Button onClick={submit} loading={saving} icon={<Send className="h-4 w-4" />}>{pending ? 'Send a new link' : 'Send invitation'}</Button></>}
     >
       {result ? (
-        <div className="space-y-4">
-          <Notice tone="success">Account created for <strong>{result.email}</strong>. An SMS notice has been queued.</Notice>
-          <SecretReveal label="Temporary password" value={result.temporary_password} />
-        </div>
+        <InviteShare invitation={result} />
       ) : (
         <div className="space-y-4">
-          <p className="text-sm text-muted">They’ll be able to see fees, results, attendance and announcements for their children, and pay fees by M-Pesa.</p>
-          <Field label="Email to sign in with">
-            <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
-          </Field>
+          <p className="text-sm text-muted">
+            {guardian.first_name} will get a personal link by SMS{guardian.email || email ? ' and email' : ''} to set up their account. They’ll see fees, results, attendance and
+            announcements for their children, and can pay fees by M-Pesa. They can sign in with their phone number ({guardian.phone}).
+          </p>
+          {!pending && (
+            <Field label="Email (optional)" hint="Adds email as a second way to sign in and receive notices.">
+              <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+            </Field>
+          )}
           {error && <Notice tone="error">{error}</Notice>}
         </div>
       )}

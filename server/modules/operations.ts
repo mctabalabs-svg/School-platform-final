@@ -199,7 +199,8 @@ operationsRouter.get(
               (SELECT COUNT(*) FROM teacher_assignments) AS assignments,
               (SELECT COUNT(*) FROM students) AS students,
               (SELECT COUNT(*) FROM fee_structures) AS fee_structures,
-              (SELECT COUNT(*) FROM guardians WHERE user_id IS NOT NULL) AS parent_logins;`
+              (SELECT COUNT(*) FROM guardians WHERE user_id IS NOT NULL) AS parent_logins,
+              (SELECT COUNT(*) FROM users WHERE role NOT IN ('parent', 'student')) AS staff_logins;`
     );
     const c = rows[0];
     const school = await database.query<any>('SELECT onboarding_completed, slug FROM public.schools WHERE id = $1;', [req.user.school_id]);
@@ -207,11 +208,11 @@ operationsRouter.get(
       { id: 'profile', title: 'Complete your school profile', description: 'Motto, contacts and address for report cards and receipts.', done: Boolean(settings.address && settings.phone), link: '/app/settings' },
       { id: 'calendar', title: 'Confirm the academic calendar', description: 'Check the terms we created for you and set the current one.', done: Number(c.terms) > 0, link: '/app/settings?tab=academic' },
       { id: 'classes', title: 'Create classes and streams', description: 'Add every grade and stream your school runs.', done: Number(c.classes) > 0, link: '/app/classes' },
-      { id: 'staff', title: 'Add your staff', description: 'Teachers, bursar and support staff, with logins where needed.', done: Number(c.staff) > 0, link: '/app/staff' },
+      { id: 'team', title: 'Invite your team', description: 'Send teachers, the bursar and other staff a personal link to set up their account.', done: Number(c.staff_logins) > 1, link: '/app/staff?invite=1' },
       { id: 'assignments', title: 'Assign teachers to subjects', description: 'Who teaches which subject in which class.', done: Number(c.assignments) > 0, link: '/app/classes' },
       { id: 'students', title: 'Enrol or import students', description: 'Add learners one by one or upload a spreadsheet.', done: Number(c.students) > 0, link: '/app/students' },
       { id: 'fees', title: 'Set up fee structures', description: 'Define term fees and bill every student in one click.', done: Number(c.fee_structures) > 0, link: '/app/finance?tab=structures' },
-      { id: 'parents', title: 'Invite parents to the portal', description: 'Parents see fees, results and attendance and pay by M-Pesa.', done: Number(c.parent_logins) > 0, link: '/app/guardians' },
+      { id: 'parents', title: 'Invite parents to the portal', description: 'Parents are invited automatically when you enrol a learner — or invite them all at once.', done: Number(c.parent_logins) > 0, link: '/app/guardians' },
     ];
     return {
       steps,

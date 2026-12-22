@@ -45,11 +45,18 @@ export default function Dashboard() {
           </h1>
         </div>
       </div>
-      {params.get('welcome') && (
+      {params.get('welcome') === 'invite' ? (
         <Notice tone="success">
-          <strong>Your school is ready.</strong> We set up your terms, subjects and bell schedule. Follow the checklist below to go live.
+          <strong>Welcome to {user?.school_name}!</strong>{' '}
+          {user?.role === 'parent'
+            ? 'Your children’s fees, results, attendance and homework are all here. You can sign in any time with your phone number or email.'
+            : 'Your account is ready. Everything you see is tailored to your role.'}
         </Notice>
-      )}
+      ) : params.get('welcome') ? (
+        <Notice tone="success">
+          <strong>Your school is ready.</strong> We set up your terms, subjects and bell schedule. Next, invite your team and enrol learners — parents are invited automatically.
+        </Notice>
+      ) : null}
       {data.role === 'parent' || data.role === 'student' ? (
         <PortalDashboard data={data} />
       ) : data.role === 'teacher' ? (

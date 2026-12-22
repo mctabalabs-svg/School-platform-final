@@ -203,16 +203,70 @@ check('re-running billing does not double-invoice', reissue.data?.issued === 0, 
 const summary = await call('GET', '/finance/summary', { token: hill });
 check('finance summary reflects new invoices', summary.data?.billed_all === 40000, summary.data);
 
-console.log('\nStaff logins');
-const newStaff = await call('POST', '/staff', {
+console.log('\nInvitations: staff');
+const tokenOf = (link) => String(link || '').split('/').pop();
+const teacherEmail = `james-${unique}@newschool.test`;
+const invite = await call('POST', '/team/invite', {
   token: hill,
-  body: { first_name: 'James', last_name: 'Kariuki', email: `james-${unique}@newschool.test`, staff_type: 'teaching', login_role: 'teacher' },
+  body: { first_name: 'James', last_name: 'Kariuki', email: teacherEmail, role: 'teacher', job_title: 'Mathematics teacher' },
 });
-check('staff member created with a login', newStaff.status === 201 && newStaff.data.login?.temporary_password, newStaff.data);
-if (newStaff.data?.login) {
-  const tLogin = await call('POST', '/auth/login', { body: { email: newStaff.data.login.email, password: newStaff.data.login.temporary_password } });
-  check('invited teacher can sign in and must change password', tLogin.data?.user?.must_change_password === true, tLogin.data);
-}
+check('admin can invite a teacher by link', invite.status === 201 && invite.data.invitation?.link?.includes('/invite/'), invite.data);
+const teacherToken = tokenOf(invite.data?.invitation?.link);
+const beforeAccept = await call('POST', '/auth/login', { body: { identifier: teacherEmail, password: 'Anything-123' } });
+check('invited person cannot sign in before accepting', beforeAccept.status === 403 && /invit/i.test(beforeAccept.data?.error), beforeAccept.data);
+const inviteInfo = await call('GET', `/public/invitations/${teacherToken}`);
+check('invitation page shows school and role', inviteInfo.data?.person?.role === 'teacher' && inviteInfo.data?.school?.name?.startsWith('Hillside'), inviteInfo.data);
+check('weak passwords are rejected on accept', (await call('POST', `/public/invitations/${teacherToken}/accept`, { body: { password: 'short' } })).status === 400);
+const accepted = await call('POST', `/public/invitations/${teacherToken}/accept`, { body: { password: 'Kariuki-Maths-2026', phone: '0733 111 222' } });
+check('teacher accepts the invitation and is signed in', accepted.status === 200 && accepted.data.user?.role === 'teacher', accepted.data);
+check('an invitation link works only once', (await call('POST', `/public/invitations/${teacherToken}/accept`, { body: { password: 'Kariuki-Maths-2026' } })).status === 410);
+const teacherLogin = await call('POST', '/auth/login', { body: { identifier: teacherEmail, password: 'Kariuki-Maths-2026' } });
+check('teacher can sign in with email afterwards', Boolean(teacherLogin.data?.token), teacherLogin.data);
+const teacherPhoneLogin = await call('POST', '/auth/login', { body: { identifier: '+254733111222', password: 'Kariuki-Maths-2026' } });
+check('teacher can also sign in with the phone they added', Boolean(teacherPhoneLogin.data?.token), teacherPhoneLogin.data);
+check('teacher role cannot open finance', (await call('GET', '/finance/summary', { token: teacherLogin.data?.token })).status === 403);
+check('teachers cannot invite staff', (await call('POST', '/team/invite', { token: teacherLogin.data?.token, body: { first_name: 'X', last_name: 'Y', email: `x-${unique}@t.test`, role: 'admin' } })).status === 403);
+
+console.log('\nInvitations: parents');
+const enrolChild = await call('POST', '/students', {
+  token: hill,
+  body: {
+    first_name: 'Zawadi',
+    last_name: 'Mwende',
+    class_id: hillClasses.data.classes[1].id,
+    guardian: { first_name: 'Rose', last_name: 'Mwende', phone: '0711 987 654', relationship: 'Mother' },
+  },
+});
+const parentNotice = enrolChild.data?.guardians?.[0];
+check('enrolling a learner invites the parent automatically', enrolChild.status === 201 && parentNotice?.kind === 'invited' && parentNotice.link, enrolChild.data);
+check('parent invitation is addressed to their phone', parentNotice?.phone === '+254711987654', parentNotice);
+const parentAccept = await call('POST', `/public/invitations/${tokenOf(parentNotice?.link)}/accept`, { body: { password: 'Rose-Parent-2026' } });
+check('parent accepts and lands in the parent portal', parentAccept.data?.user?.role === 'parent', parentAccept.data);
+const parentLogin = await call('POST', '/auth/login', { body: { identifier: '0711987654', password: 'Rose-Parent-2026' } });
+check('parent signs in with a local phone number', Boolean(parentLogin.data?.token), parentLogin.data);
+const parentKids = await call('GET', '/students', { token: parentLogin.data?.token });
+check('parent sees only their own child', parentKids.data?.students?.length === 1 && parentKids.data.students[0].first_name === 'Zawadi', parentKids.data);
+const sibling = await call('POST', '/students', {
+  token: hill,
+  body: { first_name: 'Baraka', last_name: 'Mwende', class_id: hillClasses.data.classes[0].id, guardian: { first_name: 'Rose', last_name: 'Mwende', phone: '+254711987654' } },
+});
+check('a sibling links to the same parent, who is notified (not re-invited)', sibling.data?.guardians?.[0]?.kind === 'notified', sibling.data);
+check('parent now sees both children', (await call('GET', '/students', { token: parentLogin.data?.token })).data?.students?.length === 2);
+const bulkInvite = await call('POST', '/guardians/invite-all', { token: hill });
+check('bulk parent invitations run', bulkInvite.status === 200 && typeof bulkInvite.data.invited === 'number', bulkInvite.data);
+
+console.log('\nPassword recovery');
+const users = await call('GET', '/users', { token: hill });
+const teacherUser = users.data?.users?.find((u) => u.email === teacherEmail);
+const reset = await call('POST', `/users/${teacherUser?.id}/reset-password`, { token: hill });
+check('admin can send a password reset link', reset.data?.link?.includes('/reset/'), reset.data);
+const resetDone = await call('POST', `/public/invitations/${tokenOf(reset.data?.link)}/accept`, { body: { password: 'New-Kariuki-2027' } });
+check('reset link sets a new password', resetDone.status === 200, resetDone.data);
+check('new password works', Boolean((await call('POST', '/auth/login', { body: { identifier: teacherEmail, password: 'New-Kariuki-2027' } })).data?.token));
+const forgotKnown = await call('POST', '/public/forgot-password', { body: { identifier: teacherEmail } });
+const forgotUnknown = await call('POST', '/public/forgot-password', { body: { identifier: `nobody-${unique}@nowhere.test` } });
+check('forgot-password does not reveal whether an account exists', forgotKnown.data?.message === forgotUnknown.data?.message, { forgotKnown: forgotKnown.data, forgotUnknown: forgotUnknown.data });
+check('invalid links are rejected', (await call('GET', '/public/invitations/not-a-real-token-1234567890')).status === 404);
 
 console.log('\nPlatform console');
 if (process.env.PLATFORM_ADMIN_EMAIL && process.env.PLATFORM_ADMIN_PASSWORD) {

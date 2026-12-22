@@ -26,8 +26,26 @@ type Context = {
 
 const contextStore = new AsyncLocalStorage<Context>();
 
-// POSTGRES_URL is what the Vercel ↔ Supabase / Neon integrations inject.
-const databaseUrl = process.env.DATABASE_URL || process.env.POSTGRES_URL || '';
+/**
+ * Connection string. Each request pins `search_path` to its school's schema for the whole session,
+ * so a *direct* (session) connection is required. Vercel's Supabase and Neon integrations inject
+ * both pooled and direct URLs; the direct ones are preferred here.
+ */
+export const databaseUrl =
+  process.env.DATABASE_URL_UNPOOLED || // Neon
+  process.env.POSTGRES_URL_NON_POOLING || // Supabase / Vercel Postgres
+  process.env.DATABASE_URL ||
+  process.env.POSTGRES_URL ||
+  '';
+
+// Transaction-mode poolers (PgBouncer, Supabase :6543, Neon "-pooler" hosts) reuse server
+// connections between statements, which would mix schools' schemas. Refuse to start.
+if (databaseUrl && /:6543\b|-pooler\.|pgbouncer=true/i.test(databaseUrl) && process.env.ALLOW_POOLED_DATABASE !== 'true') {
+  throw new Error(
+    'The database URL points at a transaction pooler. Use the direct connection string ' +
+      '(DATABASE_URL_UNPOOLED, POSTGRES_URL_NON_POOLING, or the port-5432 URL) so each school stays isolated.'
+  );
+}
 
 /**
  * Demo preview: deployed on Vercel without a database. Runs the demo school in memory so the
