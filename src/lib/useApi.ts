@@ -42,3 +42,20 @@ export function useDebounced<T>(value: T, delay = 300) {
   }, [value, delay]);
   return debounced;
 }
+
+type PublicConfig = { demo: boolean; preview: boolean; signup: boolean };
+let configPromise: Promise<PublicConfig> | null = null;
+
+/** Public site configuration (demo accounts, preview mode, sign-up open). Fetched once. */
+export function usePublicConfig() {
+  const [config, setConfig] = useState<PublicConfig | null>(null);
+  useEffect(() => {
+    configPromise ??= api.get<PublicConfig>('/public/config').catch(() => ({ demo: false, preview: false, signup: true }));
+    let active = true;
+    void configPromise.then((c) => active && setConfig(c));
+    return () => {
+      active = false;
+    };
+  }, []);
+  return config;
+}

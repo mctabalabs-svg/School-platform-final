@@ -2,6 +2,7 @@ import { FormEvent, ReactNode, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Building2, Check, CheckCircle2, Eye, EyeOff, GraduationCap, Mail, School } from 'lucide-react';
 import { api } from '../lib/api';
+import { usePublicConfig } from '../lib/useApi';
 import { useAuth } from '../lib/auth';
 import { BRAND } from '../lib/brand';
 import { Button, Field, Input, Loading, Notice, Select, Textarea, cx } from '../ui';
@@ -69,15 +70,13 @@ export function LoginPage() {
   const [schools, setSchools] = useState<Array<{ id: string; name: string }> | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [demo, setDemo] = useState(false);
+  const config = usePublicConfig();
+  const demo = Boolean(config?.demo);
 
   useEffect(() => {
     if (user) navigate(params.get('next') || homeFor(user.role), { replace: true });
   }, [user, navigate, params]);
 
-  useEffect(() => {
-    api.get('/public/config').then((c) => setDemo(Boolean(c.demo))).catch(() => setDemo(false));
-  }, []);
 
   const submit = async (e?: FormEvent, schoolId?: string, override?: { email: string; password: string }) => {
     e?.preventDefault();
@@ -162,7 +161,7 @@ export function LoginPage() {
           {demo && (
             <div className={cx('mt-10 rounded-2xl border p-4', params.get('demo') ? 'border-gold-300 bg-gold-50' : 'border-line bg-paper')}>
               <p className="text-sm font-semibold text-ink">Explore the live demo</p>
-              <p className="mt-0.5 text-xs text-muted">Greenfield Academy is a sample school. Pick a role to sign in instantly.</p>
+              <p className="mt-0.5 text-xs text-muted">Greenfield Academy is a sample school. Pick a role to sign in instantly.{config?.preview ? ' This preview runs on demo data that resets from time to time.' : ''}</p>
               <div className="mt-3 grid gap-2 sm:grid-cols-2">
                 {DEMO_ACCOUNTS.map((a) => (
                   <button
@@ -200,6 +199,7 @@ const SCHOOL_TYPES = [
 
 export function SignupPage() {
   const { signIn } = useAuth();
+  const config = usePublicConfig();
   const navigate = useNavigate();
   const [step, setStep] = useState<1 | 2>(1);
   const [loading, setLoading] = useState(false);
@@ -284,7 +284,18 @@ export function SignupPage() {
         ))}
       </div>
 
-      {step === 1 ? (
+      {config && !config.signup ? (
+        <div className="space-y-4">
+          <h1 className="font-display text-3xl font-semibold text-ink">Create your school</h1>
+          <Notice tone="info">
+            {config.preview
+              ? 'This is a live demo preview, so new schools can’t be created here yet. Explore the demo school to see everything the platform does.'
+              : 'Self-service sign-up is closed. Contact us and we’ll set up your school.'}
+          </Notice>
+          <Link to="/login?demo=1" className="inline-flex h-12 w-full items-center justify-center rounded-lg bg-brand-700 font-semibold text-white hover:bg-brand-800">Explore the live demo</Link>
+          <a href={`mailto:${BRAND.supportEmail}?subject=New school`} className="block text-center text-sm font-semibold text-brand-700">Email us to get started</a>
+        </div>
+      ) : step === 1 ? (
         <form onSubmit={next} className="space-y-4">
           <h1 className="font-display text-3xl font-semibold text-ink">Create your school</h1>
           <p className="text-sm text-muted">

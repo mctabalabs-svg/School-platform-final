@@ -1,7 +1,7 @@
 import { Request, Response, Router } from 'express';
-import { database, Queryable, withDatabaseSchema } from '../database';
-import { assertStudentAccess, linkedStudentIds } from '../auth';
-import { extractCallbackMetadata, formatKenyanPhoneNumber, initiateStkPush } from '../mpesaService';
+import { database, Queryable, withDatabaseSchema } from '../database.js';
+import { assertStudentAccess, linkedStudentIds } from '../auth.js';
+import { extractCallbackMetadata, formatKenyanPhoneNumber, initiateStkPush } from '../mpesaService.js';
 import {
   ROLES,
   SessionUser,
@@ -19,8 +19,8 @@ import {
   notFound,
   str,
   validate,
-} from '../lib';
-import { BALANCE_SQL } from './people';
+} from '../lib.js';
+import { BALANCE_SQL } from './people.js';
 
 export const financeRouter = Router();
 

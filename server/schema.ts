@@ -1,4 +1,4 @@
-import { database } from './database';
+import { database } from './database.js';
 
 const q = (sql: string) => database.query(sql);
 

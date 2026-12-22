@@ -3,7 +3,7 @@ import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { ChevronDown, GraduationCap, LogOut, Menu, Search, Sparkles, User, X } from 'lucide-react';
 import { ROLE_LABELS, can, useAuth } from '../lib/auth';
 import { api } from '../lib/api';
-import { useDebounced } from '../lib/useApi';
+import { useDebounced, usePublicConfig } from '../lib/useApi';
 import { BRAND } from '../lib/brand';
 import { Avatar, Badge, Button, Field, Input, Modal, Notice, cx, useToast } from '../ui';
 import { navFor } from './nav';
@@ -13,6 +13,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const location = useLocation();
   const groups = navFor(user!.role);
+  const config = usePublicConfig();
 
   useEffect(() => setMobileOpen(false), [location.pathname]);
 
@@ -101,6 +102,11 @@ export function AppShell({ children }: { children: ReactNode }) {
         <ProfileMenu onSignOut={signOut} />
       </header>
 
+      {config?.preview && (
+        <div className="no-print border-b border-gold-200 bg-gold-50 px-4 py-2 text-center text-xs font-medium text-gold-600 sm:px-6">
+          Demo preview: you’re exploring sample data. Changes may reset when the server restarts.
+        </div>
+      )}
       <main className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">{children}</main>
       {user?.must_change_password && <ForcePasswordChange />}
     </div>

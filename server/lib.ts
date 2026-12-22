@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { NextFunction, Request, Response, RequestHandler } from 'express';
-import { database, Queryable } from './database';
-import { DEFAULT_SETTINGS } from './schema';
+import { database, Queryable } from './database.js';
+import { DEFAULT_SETTINGS } from './schema.js';
 
 /* ------------------------------------------------------------------ */
 /* Types                                                                */

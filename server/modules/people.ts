@@ -1,7 +1,7 @@
 import bcrypt from 'bcryptjs';
 import { Router } from 'express';
-import { database, Queryable } from '../database';
-import { assertStudentAccess, createUserAccount, linkedStudentIds, temporaryPassword, updateDirectoryEmail } from '../auth';
+import { database, Queryable } from '../database.js';
+import { assertStudentAccess, createUserAccount, linkedStudentIds, temporaryPassword, updateDirectoryEmail } from '../auth.js';
 import {
   AuthedRequest,
   ROLES,
@@ -21,7 +21,7 @@ import {
   str,
   updateSet,
   validate,
-} from '../lib';
+} from '../lib.js';
 
 export const peopleRouter = Router();
 

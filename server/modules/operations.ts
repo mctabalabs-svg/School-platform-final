@@ -1,6 +1,6 @@
 import { Router } from 'express';
-import { database } from '../database';
-import { assertStudentAccess, linkedStudentIds } from '../auth';
+import { database } from '../database.js';
+import { assertStudentAccess, linkedStudentIds } from '../auth.js';
 import {
   AuthedRequest,
   ROLES,
@@ -23,9 +23,9 @@ import {
   str,
   updateSet,
   validate,
-} from '../lib';
-import { BALANCE_SQL } from './people';
-import { teacherProfileId } from './academics';
+} from '../lib.js';
+import { BALANCE_SQL } from './people.js';
+import { teacherProfileId } from './academics.js';
 
 export const operationsRouter = Router();
 

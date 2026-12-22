@@ -1,6 +1,6 @@
 import { Router } from 'express';
-import { database, Queryable } from '../database';
-import { assertStudentAccess, linkedStudentIds } from '../auth';
+import { database, Queryable } from '../database.js';
+import { assertStudentAccess, linkedStudentIds } from '../auth.js';
 import {
   AuthedRequest,
   ROLES,
@@ -20,7 +20,7 @@ import {
   str,
   updateSet,
   validate,
-} from '../lib';
+} from '../lib.js';
 
 export const academicsRouter = Router();
 

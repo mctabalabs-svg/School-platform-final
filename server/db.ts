@@ -1,15 +1,15 @@
 import bcrypt from 'bcryptjs';
 import { randomUUID } from 'node:crypto';
-import { database, withDatabaseSchema } from './database';
-import { migratePlatformSchema, migrateTenantSchema } from './schema';
-import { saveSettings } from './lib';
+import { database, isPreviewDemo, withDatabaseSchema } from './database.js';
+import { migratePlatformSchema, migrateTenantSchema } from './schema.js';
+import { saveSettings } from './lib.js';
 
 export const pglite = database;
 
 export const DEMO_SCHOOL_ID = 'SCH-KEN-2026-001';
 
-const demoEnabled = () =>
-  process.env.DEMO_SCHOOL ? process.env.DEMO_SCHOOL === 'true' : process.env.NODE_ENV !== 'production';
+export const demoEnabled = () =>
+  isPreviewDemo || (process.env.DEMO_SCHOOL ? process.env.DEMO_SCHOOL === 'true' : process.env.NODE_ENV !== 'production');
 
 /**
  * Startup: platform tables, platform admin, every school's tenant schema, login directory.

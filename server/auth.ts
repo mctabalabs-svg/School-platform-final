@@ -1,9 +1,9 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { NextFunction, Request, Response, Router } from 'express';
 import rateLimit from 'express-rate-limit';
-import { database, Queryable, withDatabaseSchema } from './database';
+import { database, isPreviewDemo, Queryable, withDatabaseSchema } from './database.js';
 import {
   AuthedRequest,
   HttpError,
@@ -17,16 +17,30 @@ import {
   handle,
   hasRole,
   validate,
-} from './lib';
+} from './lib.js';
 
-const configuredSecret = process.env.JWT_SECRET;
-if (process.env.NODE_ENV === 'production' && (!configuredSecret || configuredSecret.length < 32)) {
+// SUPABASE_JWT_SECRET is injected by the Vercel ↔ Supabase integration.
+const configuredSecret = process.env.JWT_SECRET || process.env.SUPABASE_JWT_SECRET;
+
+/**
+ * True only in the database-less demo preview when no real secret is configured. Serverless
+ * instances must share a signing key, so one is derived from the deployment. It is not secret,
+ * which is acceptable only because the preview holds public demo data; the platform console is
+ * disabled in this mode.
+ */
+export const usingDerivedSecret = isPreviewDemo && (!configuredSecret || configuredSecret.length < 32);
+
+if (process.env.NODE_ENV === 'production' && !isPreviewDemo && (!configuredSecret || configuredSecret.length < 32)) {
   throw new Error('JWT_SECRET must be configured with at least 32 characters in production.');
 }
-if (!configuredSecret) {
+if (!configuredSecret && !isPreviewDemo) {
   console.warn('[Auth] JWT_SECRET is not set; using a random secret. Sessions end when the server restarts.');
 }
-export const JWT_SECRET = configuredSecret || randomBytes(32).toString('hex');
+export const JWT_SECRET = usingDerivedSecret
+  ? createHash('sha256')
+      .update(`schoolhouse-demo-preview:${process.env.VERCEL_PROJECT_PRODUCTION_URL || ''}:${process.env.VERCEL_GIT_REPO_ID || ''}`)
+      .digest('hex')
+  : configuredSecret || randomBytes(32).toString('hex');
 const TOKEN_TTL = process.env.SESSION_TTL || '8h';
 
 const DUMMY_HASH = bcrypt.hashSync(randomBytes(16).toString('hex'), 10);
@@ -66,6 +80,9 @@ export function authenticate(req: Request, res: Response, next: NextFunction) {
 
 export function requirePlatformAdmin(req: Request, res: Response, next: NextFunction) {
   const user = (req as AuthedRequest).user;
+  if (usingDerivedSecret) {
+    return res.status(503).json({ error: 'The platform console is disabled in the demo preview. Configure JWT_SECRET and a database.' });
+  }
   if (user?.role !== 'platform_admin' || user.school_id !== '__platform__') {
     return res.status(403).json({ error: 'Only platform administrators can access this area.' });
   }

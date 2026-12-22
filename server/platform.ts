@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
-import { database, withDatabaseSchema } from './database';
-import { migrateTenantSchema } from './schema';
-import { assertPassword, createUserAccount, signToken } from './auth';
+import { database, isPreviewDemo, withDatabaseSchema } from './database.js';
+import { demoEnabled } from './db.js';
+import { migrateTenantSchema } from './schema.js';
+import { assertPassword, createUserAccount, signToken } from './auth.js';
 import {
   HttpError,
   SessionUser,
@@ -15,7 +16,7 @@ import {
   notFound,
   saveSettings,
   validate,
-} from './lib';
+} from './lib.js';
 
 /* ------------------------------------------------------------------ */
 /* Provisioning                                                         */
@@ -230,17 +231,23 @@ export const publicRouter = Router();
 /** What the marketing site and login page may show. */
 publicRouter.get(
   '/config',
-  handle(async () => {
-    const demo = process.env.DEMO_SCHOOL ? process.env.DEMO_SCHOOL === 'true' : process.env.NODE_ENV !== 'production';
-    return { demo, signup: process.env.DISABLE_SIGNUP !== 'true' };
-  })
+  handle(async () => ({
+    demo: demoEnabled(),
+    preview: isPreviewDemo,
+    signup: signupOpen(),
+  }))
 );
+
+const signupOpen = () => process.env.DISABLE_SIGNUP !== 'true' && !isPreviewDemo;
 
 publicRouter.post(
   '/signup',
   signupLimit,
   handle(async (req, res) => {
-    if (process.env.DISABLE_SIGNUP === 'true') throw new HttpError(403, 'Self-service sign-up is closed. Please contact us for access.');
+    if (isPreviewDemo) {
+      throw new HttpError(503, 'This is a demo preview, so new schools can’t be created yet. Explore the live demo, or book a walkthrough and we’ll set you up.');
+    }
+    if (!signupOpen()) throw new HttpError(403, 'Self-service sign-up is closed. Please contact us for access.');
     const values = validate(req.body, {
       school_name: { type: 'string', required: true, max: 200, label: 'school name' },
       first_name: { type: 'string', required: true, max: 128, label: 'first name' },
@@ -279,6 +286,10 @@ publicRouter.post(
   '/leads',
   publicFormLimit,
   handle(async (req, res) => {
+    if (isPreviewDemo) {
+      // Would be lost: the preview has no persistent database.
+      throw new HttpError(503, 'Online requests are paused on this demo preview. Please email us and we’ll arrange your walkthrough.');
+    }
     const values = validate(req.body, {
       name: { type: 'string', required: true, max: 255 },
       email: { type: 'email', required: true },

@@ -26,13 +26,24 @@ type Context = {
 
 const contextStore = new AsyncLocalStorage<Context>();
 
-if (process.env.NODE_ENV === 'production' && !process.env.DATABASE_URL) {
+// POSTGRES_URL is what the Vercel ↔ Supabase / Neon integrations inject.
+const databaseUrl = process.env.DATABASE_URL || process.env.POSTGRES_URL || '';
+
+/**
+ * Demo preview: deployed on Vercel without a database. Runs the demo school in memory so the
+ * live site works; sign-up is disabled because data does not persist between instances.
+ */
+export const isPreviewDemo = !databaseUrl && Boolean(process.env.VERCEL);
+
+if (process.env.NODE_ENV === 'production' && !databaseUrl && !isPreviewDemo) {
   throw new Error('DATABASE_URL must be configured in production.');
 }
 
-const pool = process.env.DATABASE_URL
+const pool = databaseUrl
   ? new Pool({
-      connectionString: process.env.DATABASE_URL,
+      connectionString: databaseUrl,
+      // Hosted Postgres (Supabase, Neon…) requires TLS; local Docker Postgres does not.
+      ssl: /sslmode=require|supabase|neon\.tech/i.test(databaseUrl) ? { rejectUnauthorized: false } : undefined,
       max: Number(process.env.DATABASE_POOL_MAX || 10),
       connectionTimeoutMillis: 10_000,
       idleTimeoutMillis: 30_000,

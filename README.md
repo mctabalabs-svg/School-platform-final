@@ -37,6 +37,13 @@ Embedded data resets on restart unless you set `PGLITE_DATA_DIR`.
 
 The demo school is **off** in production unless you set `DEMO_SCHOOL=true`. If you run behind a reverse proxy, set `TRUST_PROXY=true` so rate limiting sees real client IPs.
 
+## Deploying on Vercel
+
+Pushing to `main` deploys automatically. `vercel.json` builds the frontend and runs the API as a serverless function (`api/index.ts`).
+
+- **With a database (recommended):** in the Vercel project settings, set `DATABASE_URL` (or connect Supabase or Neon, which provide `POSTGRES_URL`) and `JWT_SECRET` (32+ characters). Add `PLATFORM_ADMIN_EMAIL` and `PLATFORM_ADMIN_PASSWORD` to enable the platform console. Self-service sign-up, admissions and all school data are then persistent.
+- **Without a database:** the site runs as a **demo preview**. The Greenfield demo school lives in memory, so it can reset; sign-up, lead capture and the platform console are switched off, and the app shows a preview notice.
+
 ### Integrations
 
 - **M-Pesa (Daraja STK push):** set `MPESA_CONSUMER_KEY`, `MPESA_CONSUMER_SECRET`, `MPESA_SHORTCODE`, `MPESA_PASSKEY` and `MPESA_ENVIRONMENT`. Safaricom calls back to `APP_URL/api/payments/mpesa/callback`, which must be reachable over HTTPS. Without keys, payments run in a clearly labelled test mode (development only). With keys, failures are reported and never faked.
