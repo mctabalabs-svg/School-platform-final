@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { database } from '../database.js';
 import { ROLE_NAMES } from '../invitations.js';
-import { ROLES, allow, audit, badRequest, conflict, currentTerm, forbidden, getSettings, handle, hasRole, money, notFound, saveSettings, validate } from '../lib.js';
+import { POSITIONS, ROLES, allow, audit, badRequest, conflict, currentTerm, forbidden, getSettings, handle, hasRole, money, notFound, saveSettings, validate } from '../lib.js';
 
 export const schoolRouter = Router();
 
@@ -26,10 +26,14 @@ schoolRouter.get(
     const settings = await getSettings();
 
     const leadership = await database.query<any>(
-      `SELECT id, first_name, last_name, email, phone, role, status, job_title, last_login_at, invited_at
-       FROM users WHERE role IN ('admin', 'super_admin', 'principal', 'deputy_principal', 'accountant', 'board') AND status <> 'inactive'
-       ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'super_admin' THEN 0 WHEN 'principal' THEN 1 WHEN 'deputy_principal' THEN 2
-                WHEN 'accountant' THEN 3 ELSE 4 END, first_name;`
+      `SELECT u.id, u.first_name, u.last_name, u.email, u.phone, u.role, u.status, u.job_title, u.last_login_at, u.invited_at,
+              ARRAY(SELECT sp.position FROM staff_positions sp JOIN teachers t ON t.id = sp.staff_id WHERE t.user_id = u.id) AS positions,
+              ARRAY(SELECT d.name FROM departments d JOIN teachers t ON t.id = d.head_staff_id WHERE t.user_id = u.id) AS departments_led
+       FROM users u WHERE (u.role IN ('admin', 'super_admin', 'principal', 'deputy_principal', 'accountant', 'board')
+         OR EXISTS (SELECT 1 FROM staff_positions sp JOIN teachers t ON t.id = sp.staff_id WHERE t.user_id = u.id AND sp.position IN ('principal', 'deputy_academics', 'deputy_administration', 'director_of_studies')))
+         AND u.status <> 'inactive'
+       ORDER BY CASE u.role WHEN 'admin' THEN 0 WHEN 'super_admin' THEN 0 WHEN 'principal' THEN 1 WHEN 'deputy_principal' THEN 2
+                WHEN 'accountant' THEN 3 ELSE 4 END, u.first_name;`
     );
     const counts = (
       await database.query<any>(
@@ -82,7 +86,11 @@ schoolRouter.get(
         website: school.website || settings.website,
         admissions_link: school.slug ? `/apply/${school.slug}` : null,
       },
-      leadership: leadership.rows.map((u: any) => ({ ...u, role_name: ROLE_NAMES[u.role] || u.role })),
+      leadership: leadership.rows.map((u: any) => ({
+        ...u,
+        role_name: ROLE_NAMES[u.role] || u.role,
+        position_labels: (u.positions || []).map((p: string) => POSITIONS[p]?.label || p),
+      })),
       counts,
       term,
       terms,

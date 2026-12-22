@@ -8,6 +8,7 @@ import { normalizePhone } from './notify.js';
 import {
   AuthedRequest,
   HttpError,
+  POSITIONS,
   ROLES,
   Role,
   SessionUser,
@@ -421,6 +422,10 @@ authRouter.get(
         phone: row.phone,
         must_change_password: row.must_change_password,
         school_name: schoolRes.rows[0]?.name,
+        staff_id: user.staff_id || null,
+        capabilities: user.capabilities || [],
+        positions: (user.positions || []).map((p) => ({ id: p, label: POSITIONS[p]?.label || p })),
+        departments_led: user.departments_led || [],
       },
       school: schoolRes.rows[0],
       settings: {

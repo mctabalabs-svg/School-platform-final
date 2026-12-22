@@ -28,7 +28,19 @@ export interface SessionUser {
   phone?: string | null;
   school_name?: string;
   must_change_password?: boolean;
+  staff_id?: string | null;
+  /** Extra powers from responsibilities (Director of Studies, Deputy – Discipline, HOD…). */
+  capabilities?: Capability[];
+  positions?: Array<{ id: string; label: string }>;
+  departments_led?: string[];
 }
+
+export type Capability = 'academics' | 'discipline' | 'welfare' | 'boarding' | 'admissions' | 'events' | 'communications';
+
+/** Whether the person holds a responsibility that grants this capability. */
+export const hasCap = (user: SessionUser | null, cap: Capability) => Boolean(user?.capabilities?.includes(cap));
+/** Role group OR capability. */
+export const canDo = (user: SessionUser | null, group: keyof typeof ROLE_GROUPS, cap?: Capability) => can(user, group) || (cap ? hasCap(user, cap) : false);
 
 export interface SchoolInfo {
   id: string;

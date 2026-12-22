@@ -15,6 +15,55 @@ export interface SessionUser {
   name: string;
   email: string;
   school_name?: string;
+  /** Loaded per request from the person's responsibilities (never trusted from the token). */
+  capabilities?: Capability[];
+  positions?: string[];
+  /** Names of departments this person heads. */
+  departments_led?: string[];
+  staff_id?: string | null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Responsibilities → capabilities                                      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * What a responsibility lets someone do beyond their basic role.
+ * - academics: timetable, classes, subjects, assessments and report cards for every class
+ * - discipline: the discipline register for the whole school
+ * - welfare: clinic visits and learners' health notes
+ * - boarding: dormitories and boarders' allocations
+ * - admissions: applications and enrolment
+ * - events: the school calendar
+ * - communications: announcements
+ */
+export type Capability = 'academics' | 'discipline' | 'welfare' | 'boarding' | 'admissions' | 'events' | 'communications';
+
+export const POSITIONS: Record<string, { label: string; group: 'leadership' | 'academic' | 'pastoral' | 'operations'; single: boolean; capabilities: Capability[]; description: string }> = {
+  principal: { label: 'Principal / Head teacher', group: 'leadership', single: true, capabilities: ['academics', 'discipline', 'welfare', 'boarding', 'admissions', 'events', 'communications'], description: 'Leads the school.' },
+  deputy_academics: { label: 'Deputy Principal – Academics', group: 'leadership', single: true, capabilities: ['academics', 'admissions', 'events', 'communications'], description: 'Curriculum, timetable, exams and results.' },
+  deputy_administration: { label: 'Deputy Principal – Administration & Discipline', group: 'leadership', single: true, capabilities: ['discipline', 'welfare', 'boarding', 'events', 'communications'], description: 'Discipline, welfare, boarding and daily administration.' },
+  director_of_studies: { label: 'Director of Studies', group: 'academic', single: true, capabilities: ['academics'], description: 'Timetable, assessments and report cards across all classes.' },
+  exams_officer: { label: 'Examinations officer', group: 'academic', single: true, capabilities: ['academics'], description: 'Internal and national examinations.' },
+  senior_teacher: { label: 'Senior teacher', group: 'academic', single: false, capabilities: ['discipline'], description: 'Supports leadership with discipline and staff.' },
+  discipline_master: { label: 'Discipline master / mistress', group: 'pastoral', single: false, capabilities: ['discipline'], description: 'Keeps the discipline register.' },
+  guidance_counselling: { label: 'Guidance & counselling', group: 'pastoral', single: false, capabilities: ['welfare', 'discipline'], description: 'Learner wellbeing and counselling.' },
+  boarding_master: { label: 'Boarding master / matron', group: 'pastoral', single: false, capabilities: ['boarding', 'welfare'], description: 'Dormitories and boarders’ welfare.' },
+  games_master: { label: 'Games & sports master', group: 'operations', single: false, capabilities: ['events'], description: 'Sports, games and co-curricular events.' },
+  secretary: { label: 'School secretary / registrar', group: 'operations', single: false, capabilities: ['admissions', 'communications'], description: 'Admissions, enquiries and notices.' },
+};
+
+export const hasCap = (user: SessionUser, cap: Capability) => Boolean(user.capabilities?.includes(cap));
+
+/** Route guard: role in one of the groups, OR holding one of the capabilities. */
+export function allowOr(group: Role[], caps: Capability[]): RequestHandler {
+  const permitted = new Set(group);
+  return (req, res, next) => {
+    const user = (req as AuthedRequest).user;
+    if (!user) return res.status(401).json({ error: 'Please sign in.' });
+    if (permitted.has(user.role) || caps.some((c) => user.capabilities?.includes(c))) return next();
+    return res.status(403).json({ error: 'Your role does not have access to this area.' });
+  };
 }
 
 export type Role =

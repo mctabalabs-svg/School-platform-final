@@ -1,6 +1,6 @@
 import { ReactNode, lazy, Suspense } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { ROLE_GROUPS, Role, useAuth } from './lib/auth';
+import { Capability, ROLE_GROUPS, Role, useAuth } from './lib/auth';
 import { Loading } from './ui';
 import { LandingPage } from './marketing/LandingPage';
 import { ApplyPage, LoginPage, SignupPage } from './marketing/AuthPages';
@@ -34,25 +34,26 @@ const Transport = lazy(() => import('./app/pages/Operations').then((m) => ({ def
 const Welfare = lazy(() => import('./app/pages/Operations').then((m) => ({ default: m.Welfare })));
 const Settings = lazy(() => import('./app/pages/Settings'));
 const SchoolProfile = lazy(() => import('./app/pages/SchoolProfile'));
+const Departments = lazy(() => import('./app/pages/Departments'));
 const Account = lazy(() => import('./app/pages/Settings').then((m) => ({ default: m.Account })));
 const PlatformConsole = lazy(() => import('./platform/PlatformConsole'));
 
 const portal: Role[] = ['parent', 'student'];
 const board: Role[] = ['board'];
 
-function RequireAuth({ children, roles, platform = false }: { children: ReactNode; roles?: Role[]; platform?: boolean }) {
+function RequireAuth({ children, roles, caps, platform = false }: { children: ReactNode; roles?: Role[]; caps?: Capability[]; platform?: boolean }) {
   const { user, loading } = useAuth();
   const location = useLocation();
   if (loading) return <Loading label="Opening your workspace…" className="min-h-screen" />;
   if (!user) return <Navigate to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`} replace />;
   if (platform !== (user.role === 'platform_admin')) return <Navigate to={user.role === 'platform_admin' ? '/platform' : '/app'} replace />;
-  if (roles && !roles.includes(user.role)) return <Navigate to="/app" replace />;
+  if (roles && !roles.includes(user.role) && !caps?.some((c) => user.capabilities?.includes(c))) return <Navigate to="/app" replace />;
   return <>{children}</>;
 }
 
-function Workspace({ children, roles }: { children: ReactNode; roles?: Role[] }) {
+function Workspace({ children, roles, caps }: { children: ReactNode; roles?: Role[]; caps?: Capability[] }) {
   return (
-    <RequireAuth roles={roles}>
+    <RequireAuth roles={roles} caps={caps}>
       <AppShell>
         <Suspense fallback={<Loading />}>{children}</Suspense>
       </AppShell>
@@ -89,7 +90,8 @@ export default function App() {
       <Route path="/app/school" element={<Workspace roles={[...g.leadership, 'accountant', ...board]}><SchoolProfile /></Workspace>} />
       <Route path="/app/students" element={<Workspace roles={[...g.staff, ...board, 'parent']}><Students /></Workspace>} />
       <Route path="/app/students/:id" element={<Workspace><StudentProfile /></Workspace>} />
-      <Route path="/app/admissions" element={<Workspace roles={g.leadership}><Admissions /></Workspace>} />
+      <Route path="/app/admissions" element={<Workspace roles={g.leadership} caps={['admissions']}><Admissions /></Workspace>} />
+      <Route path="/app/departments" element={<Workspace roles={[...g.staff, ...board]}><Departments /></Workspace>} />
       <Route path="/app/guardians" element={<Workspace roles={g.staff}><Guardians /></Workspace>} />
       <Route path="/app/staff" element={<Workspace roles={[...g.staff, ...board]}><Staff /></Workspace>} />
       <Route path="/app/staff/:id" element={<Workspace roles={[...g.staff, ...board]}><StaffProfile /></Workspace>} />
@@ -109,7 +111,7 @@ export default function App() {
       <Route path="/app/calendar" element={<Workspace><Calendar /></Workspace>} />
       <Route path="/app/library" element={<Workspace roles={g.library}><Library /></Workspace>} />
       <Route path="/app/transport" element={<Workspace roles={g.staff}><Transport /></Workspace>} />
-      <Route path="/app/welfare" element={<Workspace roles={g.welfare}><Welfare /></Workspace>} />
+      <Route path="/app/welfare" element={<Workspace roles={g.welfare} caps={['discipline', 'welfare']}><Welfare /></Workspace>} />
       <Route path="/app/settings" element={<Workspace roles={g.owners}><Settings /></Workspace>} />
       <Route path="/app/account" element={<Workspace><Account /></Workspace>} />
       <Route path="*" element={<NotFound />} />

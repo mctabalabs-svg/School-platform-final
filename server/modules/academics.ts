@@ -6,6 +6,8 @@ import {
   ROLES,
   SessionUser,
   allow,
+  allowOr,
+  hasCap,
   audit,
   badRequest,
   conflict,
@@ -49,6 +51,13 @@ async function teacherProfileId(user: SessionUser) {
 /** Leadership can act on any class; teachers only on classes they lead or teach. */
 async function assertClassAccess(user: SessionUser, classId: string, subjectId?: string) {
   if (hasRole(user, ROLES.leadership)) return;
+  // Director of Studies, Deputy – Academics, Exams officer: every class.
+  if (hasCap(user, 'academics')) return;
+  // Heads of department: any class, for their department's subjects.
+  if (subjectId && user.departments_led?.length) {
+    const { rows } = await database.query('SELECT 1 FROM subjects WHERE id = $1 AND department = ANY($2) LIMIT 1;', [subjectId, user.departments_led]);
+    if (rows.length) return;
+  }
   if (user.role !== 'teacher') throw forbidden();
   const teacherId = await teacherProfileId(user);
   if (!teacherId) throw forbidden('Your login is not linked to a staff profile.');
@@ -85,7 +94,7 @@ academicsRouter.get(
 
 academicsRouter.post(
   '/academic-years',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['academics']),
   handle(async (req, res) => {
     const values = validate(req.body, {
       name: { type: 'string', required: true, max: 64 },
@@ -125,7 +134,7 @@ academicsRouter.post(
 
 academicsRouter.post(
   '/academic-years/:id/current',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['academics']),
   handle(async (req) => {
     await database.transaction(async (tx) => {
       await tx.query('UPDATE academic_years SET is_current = FALSE;');
@@ -138,7 +147,7 @@ academicsRouter.post(
 
 academicsRouter.post(
   '/terms',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['academics']),
   handle(async (req, res) => {
     const values = validate(req.body, {
       name: { type: 'string', required: true, max: 128 },
@@ -161,7 +170,7 @@ academicsRouter.post(
 
 academicsRouter.patch(
   '/terms/:id',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['academics']),
   handle(async (req) => {
     const values = validate(
       req.body,
@@ -178,7 +187,7 @@ academicsRouter.patch(
 
 academicsRouter.post(
   '/terms/:id/activate',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['academics']),
   handle(async (req) => {
     await database.transaction(async (tx) => {
       await tx.query('UPDATE terms SET is_active = FALSE;');
@@ -195,7 +204,7 @@ academicsRouter.post(
 
 academicsRouter.delete(
   '/terms/:id',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['academics']),
   handle(async (req) => {
     const used = await database.query(
       `SELECT (SELECT COUNT(*) FROM assessments WHERE term_id = $1) + (SELECT COUNT(*) FROM invoices WHERE term_id = $1)
@@ -272,7 +281,7 @@ academicsRouter.get(
 
 academicsRouter.post(
   '/classes',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['academics']),
   handle(async (req, res) => {
     const values = validate(req.body, classSchema as any);
     const record: Record<string, any> = {
@@ -292,7 +301,7 @@ academicsRouter.post(
 /** Creates many classes at once, e.g. Grades 1–6 × streams East/West. */
 academicsRouter.post(
   '/classes/bulk',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['academics']),
   handle(async (req) => {
     const grades: string[] = Array.isArray(req.body?.grades) ? req.body.grades.map(String).filter(Boolean) : [];
     const streams: string[] = Array.isArray(req.body?.streams) ? req.body.streams.map(String).filter(Boolean) : [];
@@ -318,7 +327,7 @@ academicsRouter.post(
 
 academicsRouter.patch(
   '/classes/:id',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['academics']),
   handle(async (req) => {
     const values = validate(req.body, classSchema as any, true);
     const set = updateSet(values);
@@ -335,7 +344,7 @@ academicsRouter.patch(
 
 academicsRouter.delete(
   '/classes/:id',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['academics']),
   handle(async (req) => {
     const used = await database.query(`SELECT COUNT(*) AS n FROM students WHERE class_id = $1 AND status = 'active';`, [req.params.id]);
     if (Number(used.rows[0].n) > 0) throw conflict('Move the students in this class before removing it.');
@@ -378,7 +387,7 @@ academicsRouter.get(
 
 academicsRouter.post(
   '/subjects',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['academics']),
   handle(async (req, res) => {
     const values = validate(req.body, subjectSchema as any);
     const record = { ...values, id: newId('sub'), code: values.code.toUpperCase() };
@@ -391,7 +400,7 @@ academicsRouter.post(
 
 academicsRouter.patch(
   '/subjects/:id',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['academics']),
   handle(async (req) => {
     const values = validate(req.body, subjectSchema as any, true);
     const set = updateSet(values);
@@ -407,7 +416,7 @@ academicsRouter.patch(
 
 academicsRouter.delete(
   '/subjects/:id',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['academics']),
   handle(async (req) => {
     const used = await database.query('SELECT COUNT(*) AS n FROM assessments WHERE subject_id = $1;', [req.params.id]);
     if (Number(used.rows[0].n) > 0) throw conflict('This subject has assessments and cannot be removed.');
@@ -446,7 +455,7 @@ academicsRouter.get(
 
 academicsRouter.post(
   '/teacher-assignments',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['academics']),
   handle(async (req, res) => {
     const values = validate(req.body, {
       teacher_id: { type: 'id', required: true, label: 'teacher' },
@@ -469,7 +478,7 @@ academicsRouter.post(
 
 academicsRouter.delete(
   '/teacher-assignments/:id',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['academics']),
   handle(async (req) => {
     await database.query('DELETE FROM teacher_assignments WHERE id = $1;', [req.params.id]);
     return { success: true };
@@ -490,7 +499,7 @@ academicsRouter.get(
 
 academicsRouter.put(
   '/timetable/periods',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['academics']),
   handle(async (req) => {
     const periods = req.body?.periods;
     if (!Array.isArray(periods) || !periods.length) throw badRequest('Add at least one period.');
@@ -556,7 +565,7 @@ academicsRouter.get(
 
 academicsRouter.put(
   '/timetable/entries',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['academics']),
   handle(async (req) => {
     const values = validate(req.body, {
       class_id: { type: 'id', required: true, label: 'class' },
@@ -618,7 +627,7 @@ academicsRouter.put(
 
 academicsRouter.get(
   '/attendance/register',
-  allow(ROLES.academic),
+  allowOr(ROLES.academic, ['academics']),
   handle(async (req) => {
     const classId = str(req.query.class_id);
     const date = str(req.query.date) || new Date().toISOString().slice(0, 10);
@@ -640,7 +649,7 @@ academicsRouter.get(
 
 academicsRouter.post(
   '/attendance',
-  allow(ROLES.academic),
+  allowOr(ROLES.academic, ['academics']),
   handle(async (req) => {
     const values = validate(req.body, {
       class_id: { type: 'id', required: true, label: 'class' },
@@ -758,7 +767,7 @@ const assessmentSchema = {
 
 academicsRouter.get(
   '/assessments',
-  allow(ROLES.academic),
+  allowOr(ROLES.academic, ['academics']),
   handle(async (req) => {
     const params: any[] = [];
     const where: string[] = [];
@@ -768,9 +777,15 @@ academicsRouter.get(
         where.push(`a.${key} = $${params.length}`);
       }
     }
-    if (req.user.role === 'teacher') {
+    if (req.user.role === 'teacher' && !hasCap(req.user, 'academics')) {
+      // Own classes, plus every assessment in the departments they head.
       params.push(await teacherProfileId(req.user));
-      where.push(`(a.class_id, a.subject_id) IN (SELECT class_id, subject_id FROM teacher_assignments WHERE teacher_id = $${params.length} AND is_active)`);
+      const teacherParam = params.length;
+      params.push(req.user.departments_led || []);
+      where.push(
+        `((a.class_id, a.subject_id) IN (SELECT class_id, subject_id FROM teacher_assignments WHERE teacher_id = $${teacherParam} AND is_active)
+          OR s.department = ANY($${params.length}))`
+      );
     }
     const { rows } = await database.query(
       `SELECT a.*, s.name AS subject_name, c.title AS class_name, t.name AS term_name,
@@ -789,7 +804,7 @@ academicsRouter.get(
 
 academicsRouter.post(
   '/assessments',
-  allow(ROLES.academic),
+  allowOr(ROLES.academic, ['academics']),
   handle(async (req, res) => {
     const values = validate(req.body, assessmentSchema as any);
     await assertClassAccess(req.user, values.class_id, values.subject_id);
@@ -815,7 +830,7 @@ academicsRouter.post(
 
 academicsRouter.patch(
   '/assessments/:id',
-  allow(ROLES.academic),
+  allowOr(ROLES.academic, ['academics']),
   handle(async (req) => {
     const existing = await database.query<any>('SELECT * FROM assessments WHERE id = $1;', [req.params.id]);
     if (!existing.rows[0]) throw notFound('Assessment');
@@ -835,7 +850,7 @@ academicsRouter.patch(
 
 academicsRouter.delete(
   '/assessments/:id',
-  allow(ROLES.academic),
+  allowOr(ROLES.academic, ['academics']),
   handle(async (req) => {
     const existing = await database.query<any>('SELECT * FROM assessments WHERE id = $1;', [req.params.id]);
     if (!existing.rows[0]) throw notFound('Assessment');
@@ -848,7 +863,7 @@ academicsRouter.delete(
 
 academicsRouter.get(
   '/assessments/:id/gradebook',
-  allow(ROLES.academic),
+  allowOr(ROLES.academic, ['academics']),
   handle(async (req) => {
     const { rows } = await database.query<any>(
       `SELECT a.*, s.name AS subject_name, c.title AS class_name FROM assessments a
@@ -879,7 +894,7 @@ academicsRouter.get(
 
 academicsRouter.put(
   '/assessments/:id/results',
-  allow(ROLES.academic),
+  allowOr(ROLES.academic, ['academics']),
   handle(async (req) => {
     const { rows } = await database.query<any>('SELECT * FROM assessments WHERE id = $1;', [req.params.id]);
     const assessment = rows[0];
@@ -1047,7 +1062,7 @@ async function classRanking(classId: string, termId: string) {
 /** Class broadsheet: every student × subject with averages and positions. */
 academicsRouter.get(
   '/report-cards/class/:id',
-  allow(ROLES.academic),
+  allowOr(ROLES.academic, ['academics']),
   handle(async (req) => {
     const classId = String(req.params.id);
     await assertClassAccess(req.user, classId);
@@ -1092,7 +1107,7 @@ academicsRouter.get(
 
 academicsRouter.put(
   '/report-cards/comments',
-  allow(ROLES.academic),
+  allowOr(ROLES.academic, ['academics']),
   handle(async (req) => {
     const values = validate(req.body, {
       student_id: { type: 'id', required: true },
@@ -1186,7 +1201,7 @@ academicsRouter.post(
 
 academicsRouter.get(
   '/assessments/:id/submissions',
-  allow(ROLES.academic),
+  allowOr(ROLES.academic, ['academics']),
   handle(async (req) => {
     const { rows } = await database.query<any>('SELECT * FROM assessments WHERE id = $1;', [req.params.id]);
     if (!rows[0]) throw notFound('Assessment');

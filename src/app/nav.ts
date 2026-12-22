@@ -12,6 +12,7 @@ import {
   Home,
   LucideIcon,
   MessageSquare,
+  Network,
   NotebookPen,
   School,
   Settings,
@@ -20,13 +21,15 @@ import {
   UsersRound,
   Wallet,
 } from 'lucide-react';
-import { ROLE_GROUPS, Role } from '../lib/auth';
+import { Capability, ROLE_GROUPS, Role } from '../lib/auth';
 
 export interface NavItem {
   to: string;
   label: string;
   icon: LucideIcon;
   roles: Role[];
+  /** Responsibilities that also show this item (e.g. secretary → Admissions). */
+  caps?: Capability[];
   /** Label override per role, e.g. "My children" for parents. */
   labelFor?: Partial<Record<Role, string>>;
 }
@@ -52,9 +55,10 @@ export const NAV: NavGroup[] = [
     label: 'People',
     items: [
       { to: '/app/students', label: 'Students', icon: GraduationCap, roles: [...ROLE_GROUPS.staff, ...board, 'parent'], labelFor: { parent: 'My children' } },
-      { to: '/app/admissions', label: 'Admissions', icon: UserPlus, roles: ROLE_GROUPS.leadership },
+      { to: '/app/admissions', label: 'Admissions', icon: UserPlus, roles: ROLE_GROUPS.leadership, caps: ['admissions'] },
       { to: '/app/guardians', label: 'Parents & guardians', icon: UsersRound, roles: ROLE_GROUPS.staff },
       { to: '/app/staff', label: 'Staff', icon: Users, roles: [...ROLE_GROUPS.staff, ...board] },
+      { to: '/app/departments', label: 'Departments & roles', icon: Network, roles: [...ROLE_GROUPS.staff, ...board] },
     ],
   },
   {
@@ -83,7 +87,7 @@ export const NAV: NavGroup[] = [
       { to: '/app/calendar', label: 'Calendar', icon: CalendarDays, roles: everyone },
       { to: '/app/library', label: 'Library', icon: BookOpen, roles: ROLE_GROUPS.library },
       { to: '/app/transport', label: 'Transport & boarding', icon: Bus, roles: ROLE_GROUPS.staff },
-      { to: '/app/welfare', label: 'Discipline & health', icon: HeartPulse, roles: ROLE_GROUPS.welfare },
+      { to: '/app/welfare', label: 'Discipline & health', icon: HeartPulse, roles: ROLE_GROUPS.welfare, caps: ['discipline', 'welfare'] },
     ],
   },
   {
@@ -92,9 +96,9 @@ export const NAV: NavGroup[] = [
   },
 ];
 
-export function navFor(role: Role): NavGroup[] {
+export function navFor(role: Role, caps: Capability[] = []): NavGroup[] {
   return NAV.map((group) => ({
     ...group,
-    items: group.items.filter((i) => i.roles.includes(role)).map((i) => ({ ...i, label: i.labelFor?.[role] || i.label })),
+    items: group.items.filter((i) => i.roles.includes(role) || Boolean(i.caps?.some((c) => caps.includes(c)))).map((i) => ({ ...i, label: i.labelFor?.[role] || i.label })),
   })).filter((g) => g.items.length);
 }

@@ -138,6 +138,48 @@ function Onboarding() {
   );
 }
 
+const CAP_LINKS: Record<string, Array<{ label: string; to: string }>> = {
+  academics: [
+    { label: 'Timetable', to: '/app/timetable' },
+    { label: 'All assessments', to: '/app/gradebook' },
+    { label: 'Class broadsheets', to: '/app/reports?class=' },
+  ],
+  discipline: [{ label: 'Discipline register', to: '/app/welfare' }],
+  welfare: [{ label: 'Clinic & health', to: '/app/welfare' }],
+  boarding: [{ label: 'Dormitories & boarders', to: '/app/transport' }],
+  admissions: [{ label: 'Admissions', to: '/app/admissions' }],
+  events: [{ label: 'School calendar', to: '/app/calendar' }],
+  communications: [{ label: 'Announcements', to: '/app/announcements' }],
+};
+
+/** Shortcuts to the work that comes with the person's responsibilities. */
+function MyResponsibilities() {
+  const { user } = useAuth();
+  const positions = user?.positions || [];
+  const departments = user?.departments_led || [];
+  if (!positions.length && !departments.length) return null;
+  const links = [...new Map((user?.capabilities || []).flatMap((c) => CAP_LINKS[c] || []).map((l) => [l.to, l])).values()];
+  if (departments.length) links.unshift({ label: `${departments.length > 1 ? 'Department' : departments[0]} overview`, to: '/app/departments?tab=departments' });
+  return (
+    <Card>
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wider text-brand-600">Your responsibilities</p>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {positions.map((p) => <Badge key={p.id} tone="purple">{p.label}</Badge>)}
+            {departments.map((d) => <Badge key={d} tone="blue">Head of {d}</Badge>)}
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {links.map((l) => (
+            <LinkButton key={l.label} to={l.to} variant="secondary" size="sm">{l.label}</LinkButton>
+          ))}
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 function LeadershipDashboard({ data }: { data: any }) {
   const { user } = useAuth();
   const c = data.counts;
@@ -147,6 +189,7 @@ function LeadershipDashboard({ data }: { data: any }) {
   return (
     <>
       {can(user, 'leadership') && <Onboarding />}
+      <MyResponsibilities />
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Stat
           label="Active learners"
@@ -259,6 +302,7 @@ function TeacherDashboard({ data }: { data: any }) {
   const pending = data.classes.filter((c: any) => !c.register_done);
   return (
     <>
+      <MyResponsibilities />
       {pending.length > 0 && (
         <Notice tone="warning">
           {pending.length === 1 ? `Today’s register for ${pending[0].title} hasn’t been taken yet.` : `${pending.length} of your class registers haven’t been taken today.`}{' '}

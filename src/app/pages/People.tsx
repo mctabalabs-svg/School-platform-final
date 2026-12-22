@@ -754,6 +754,18 @@ export function StaffProfile() {
           ]} />
         </Card>
         <Card className="lg:col-span-2">
+          <CardHeader title="Responsibilities" description="Positions held in the school. Each one adds the access the job needs." action={<Link to="/app/departments" className="text-xs font-semibold text-brand-700">Departments &amp; roles →</Link>} />
+          {!data.positions?.length && !data.departments_led?.length && !data.class_teacher_of?.length ? (
+            <p className="text-sm text-muted">No responsibilities assigned.</p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {data.positions?.map((p: any) => <Badge key={p.id} tone="purple">{p.label}</Badge>)}
+              {data.departments_led?.map((d: any) => <Badge key={d.id} tone="blue">Head of {d.name}</Badge>)}
+              {data.class_teacher_of?.map((c: any) => <Badge key={c.id} tone="green">Class teacher · {c.title}</Badge>)}
+            </div>
+          )}
+        </Card>
+        <Card className="lg:col-span-2">
           <CardHeader title="Teaching load" description={`${data.assignments.length} subject-class assignments`} />
           {!data.assignments.length ? <p className="text-sm text-muted">Not assigned to teach any subjects. Assign subjects from a class page.</p> : (
             <div className="flex flex-wrap gap-2">

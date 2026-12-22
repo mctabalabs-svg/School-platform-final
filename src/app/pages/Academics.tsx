@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, BookOpen, Clock, Layers, Pencil, Plus, Printer, School, Trash2, Users } from 'lucide-react';
-import { can, useAuth } from '../../lib/auth';
+import { can, useAuth, canDo, hasCap } from '../../lib/auth';
 import { api, qs } from '../../lib/api';
 import { useApi } from '../../lib/useApi';
 import { DAYS, fullName } from '../../lib/format';
@@ -39,8 +39,9 @@ import {
 
 export function Classes() {
   const { user } = useAuth();
-  const isTeacher = user?.role === 'teacher';
-  const canManage = can(user, 'leadership');
+  // Director of Studies and Deputy – Academics work across every class.
+  const isTeacher = user?.role === 'teacher' && !hasCap(user, 'academics');
+  const canManage = canDo(user, 'leadership', 'academics');
   const [tab, setTab] = useState<'classes' | 'subjects'>('classes');
   const { data, loading, error, reload } = useApi<any>(`/classes${isTeacher ? '?mine=true' : ''}`);
   const [adding, setAdding] = useState(false);
@@ -315,7 +316,7 @@ export function ClassDetail() {
   const subjects = useApi<any>('/subjects');
   const staff = useApi<any>(can(user, 'leadership') ? '/staff?staff_type=teaching' : null);
   const [editing, setEditing] = useState(false);
-  const canManage = can(user, 'leadership');
+  const canManage = canDo(user, 'leadership', 'academics');
   if (loading && !data) return <Loading />;
   if (error) return <ErrorState message={error} onRetry={reload} />;
   if (!data) return null;
@@ -414,8 +415,8 @@ export function Timetable() {
   const { user } = useAuth();
   const [params, setParams] = useSearchParams();
   const isPortal = user?.role === 'parent' || user?.role === 'student';
-  const isTeacher = user?.role === 'teacher';
-  const canEdit = can(user, 'leadership');
+  const isTeacher = user?.role === 'teacher' && !hasCap(user, 'academics');
+  const canEdit = canDo(user, 'leadership', 'academics');
   const [view, setView] = useState<'class' | 'teacher'>(isTeacher && !params.get('class') ? 'teacher' : 'class');
   const classes = useApi<any>(isPortal ? null : '/classes');
   const staff = useApi<any>(isPortal || !can(user, 'staff') ? null : '/staff?staff_type=teaching');

@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ArrowLeft, ClipboardList, ExternalLink, NotebookPen, Plus, Save, Trash2 } from 'lucide-react';
-import { useAuth } from '../../lib/auth';
+import { useAuth, hasCap } from '../../lib/auth';
 import { api, qs } from '../../lib/api';
 import { useApi } from '../../lib/useApi';
 import { formatDate, fullName, titleCase } from '../../lib/format';
@@ -28,7 +28,9 @@ function AssessmentList({ onOpen }: { onOpen: (id: string) => void }) {
   const { user } = useAuth();
   const [classId, setClassId] = useState('');
   const [subjectId, setSubjectId] = useState('');
-  const classes = useApi<any>(`/classes${user?.role === 'teacher' ? '?mine=true' : ''}`);
+  // Teachers see their own classes; HODs and academic leaders see every class.
+  const narrow = user?.role === 'teacher' && !hasCap(user, 'academics') && !user?.departments_led?.length;
+  const classes = useApi<any>(`/classes${narrow ? '?mine=true' : ''}`);
   const subjects = useApi<any>('/subjects');
   const { data, loading, error, reload } = useApi<any>(`/assessments${qs({ class_id: classId, subject_id: subjectId })}`);
   const [creating, setCreating] = useState(false);
@@ -70,9 +72,14 @@ function AssessmentModal({ classes, onClose, onCreated }: { classes: any[]; onCl
   const { user } = useAuth();
   const toast = useToast();
   const [form, setForm] = useState({ title: '', class_id: classes[0]?.id || '', subject_id: '', assessment_type: 'CAT', evaluation_system: 'numeric', max_score: '100', weightage: '30', strand_name: '', sub_strand: '', due_date: '', instructions: '' });
-  const mine = useApi<any>(user?.role === 'teacher' && form.class_id ? `/teacher-assignments?mine=true&class_id=${form.class_id}` : null);
-  const allSubjects = useApi<any>(user?.role === 'teacher' ? null : '/subjects');
-  const subjectOptions = user?.role === 'teacher' ? (mine.data?.assignments || []).map((a: any) => ({ id: a.subject_id, name: a.subject_name })) : allSubjects.data?.subjects || [];
+  const narrow = user?.role === 'teacher' && !hasCap(user, 'academics');
+  const mine = useApi<any>(narrow && form.class_id ? `/teacher-assignments?mine=true&class_id=${form.class_id}` : null);
+  const allSubjects = useApi<any>('/subjects');
+  // Heads of department may also set assessments in their department's subjects.
+  const deptSubjects = (allSubjects.data?.subjects || []).filter((s: any) => user?.departments_led?.includes(s.department));
+  const subjectOptions = narrow
+    ? [...new Map([...(mine.data?.assignments || []).map((a: any) => [a.subject_id, { id: a.subject_id, name: a.subject_name }]), ...deptSubjects.map((s: any) => [s.id, s])]).values()]
+    : allSubjects.data?.subjects || [];
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const set = (k: string) => (e: { target: { value: string } }) => setForm((f) => ({ ...f, [k]: e.target.value }));

@@ -88,6 +88,54 @@ async function ensureDemoExtras() {
      ON CONFLICT (id) DO NOTHING;`,
     [DEMO_SCHOOL_ID, bcrypt.hashSync('Board@2026!', 10)]
   );
+
+  // School leadership structure: principal, deputies, departments and other responsibilities.
+  const staffCount = await database.query<{ n: string }>(`SELECT COUNT(*) AS n FROM teachers WHERE id = 'tch-05';`);
+  if (Number(staffCount.rows[0].n) === 0) return; // demo staff not seeded (older database)
+  await database.query(
+    `INSERT INTO teachers (id, user_id, staff_id, first_name, last_name, gender, staff_type, job_title, department, email, phone, employment_type, date_joined, status, tsc_number)
+     VALUES ('stf-principal', 'usr-admin-02', 'STF-000', 'Jeremiah', 'Thorne', 'male', 'teaching', 'Principal', 'Administration', 'principal@greenfield.edu', '+254 700 123 457', 'permanent', '2016-01-04', 'active', 'TSC-410221')
+     ON CONFLICT (id) DO NOTHING;`
+  );
+  await database.query(
+    `INSERT INTO users (id, school_id, email, password_hash, first_name, last_name, role, status, phone, job_title)
+     VALUES ('usr-deputy-01', $1, 'deputy@greenfield.edu', $2, 'Joyce', 'Mutiso', 'deputy_principal', 'active', '+254715550001', 'Deputy Principal')
+     ON CONFLICT (id) DO NOTHING;`,
+    [DEMO_SCHOOL_ID, bcrypt.hashSync('Deputy@2026!', 10)]
+  );
+  await database.query(`UPDATE teachers SET user_id = 'usr-deputy-01', email = 'deputy@greenfield.edu', job_title = 'Deputy Principal' WHERE id = 'tch-05' AND user_id IS NULL;`);
+  const positions: Array<[string, string]> = [
+    ['stf-principal', 'principal'],
+    ['tch-01', 'deputy_academics'],
+    ['tch-05', 'deputy_administration'],
+    ['tch-02', 'director_of_studies'],
+    ['tch-08', 'exams_officer'],
+    ['tch-03', 'guidance_counselling'],
+    ['tch-04', 'senior_teacher'],
+    ['tch-06', 'games_master'],
+    ['tch-09', 'boarding_master'],
+    ['stf-11', 'secretary'],
+  ];
+  for (const [staffId, position] of positions) {
+    await database.query(
+      `INSERT INTO staff_positions (id, staff_id, position, assigned_by) VALUES ($1, $2, $3, 'Demo setup')
+       ON CONFLICT (staff_id, position) DO NOTHING;`,
+      [`pos-${staffId}-${position}`, staffId, position]
+    );
+  }
+  const heads: Array<[string, string]> = [
+    ['Sciences', 'tch-01'],
+    ['Mathematics', 'tch-02'],
+    ['Languages', 'tch-04'],
+    ['Humanities', 'tch-05'],
+    ['Technical', 'tch-06'],
+    ['Applied Sciences', 'tch-07'],
+    ['Technology', 'tch-08'],
+    ['Creative Arts', 'tch-09'],
+  ];
+  for (const [name, head] of heads) {
+    await database.query(`UPDATE departments SET head_staff_id = $1 WHERE name = $2 AND head_staff_id IS NULL;`, [head, name]);
+  }
 }
 
 async function bootstrapPlatformAdmin() {

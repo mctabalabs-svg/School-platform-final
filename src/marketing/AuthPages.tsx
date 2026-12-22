@@ -55,7 +55,8 @@ function homeFor(role: string) {
 
 const DEMO_ACCOUNTS = [
   { role: 'School admin', email: 'admin@greenfield.edu', password: 'Admin@2026!', note: 'Full school workspace' },
-  { role: 'Teacher', email: 'e.vance@greenfield.edu', password: 'Teacher@2026!', note: 'Registers, marks, timetable' },
+  { role: 'Deputy – Discipline', email: 'deputy@greenfield.edu', password: 'Deputy@2026!', note: 'Discipline, welfare, boarding' },
+  { role: 'Teacher & HOD', email: 'e.vance@greenfield.edu', password: 'Teacher@2026!', note: 'Deputy Academics, Head of Sciences' },
   { role: 'Bursar', email: 'bursar@greenfield.edu', password: 'Finance@2026!', note: 'Fees, receipts, expenses' },
   { role: 'Board member', email: 'board@greenfield.edu', password: 'Board@2026!', note: 'View-only, whole school' },
   { role: 'Parent', email: 'carlos.martinez@gmail.com', password: 'Parent@2026!', note: 'Two children, M-Pesa' },

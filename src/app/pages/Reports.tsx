@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Download, FileSpreadsheet, Printer, Save } from 'lucide-react';
-import { can, useAuth } from '../../lib/auth';
+import { can, useAuth, hasCap } from '../../lib/auth';
 import { api, qs } from '../../lib/api';
 import { useApi } from '../../lib/useApi';
 import { downloadCsv, formatDate, fullName } from '../../lib/format';
@@ -42,7 +42,7 @@ function StudentPicker({ value, onChange }: { value: string; onChange: (id: stri
   const { user } = useAuth();
   const isPortal = user?.role === 'parent' || user?.role === 'student';
   const children = useApi<any>(isPortal ? '/portal/children' : null);
-  const classes = useApi<any>(isPortal ? null : `/classes${user?.role === 'teacher' ? '?mine=true' : ''}`);
+  const classes = useApi<any>(isPortal ? null : `/classes${user?.role === 'teacher' && !hasCap(user, 'academics') ? '?mine=true' : ''}`);
   const [classId, setClassId] = useState('');
   // When opened for a specific learner (e.g. from their profile), start in their class.
   const [initialId] = useState(value);
@@ -224,7 +224,7 @@ function ReportCard({ card, onSaved }: { card: any; onSaved: () => void }) {
 function Broadsheet({ termId }: { termId: string }) {
   const { user } = useAuth();
   const [params] = useSearchParams();
-  const classes = useApi<any>(`/classes${user?.role === 'teacher' ? '?mine=true' : ''}`);
+  const classes = useApi<any>(`/classes${user?.role === 'teacher' && !hasCap(user, 'academics') ? '?mine=true' : ''}`);
   const [classId, setClassId] = useState(params.get('class') || '');
   useEffect(() => {
     if (!classId && classes.data?.classes?.length) setClassId(classes.data.classes[0].id);

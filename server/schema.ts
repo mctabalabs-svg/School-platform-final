@@ -366,6 +366,33 @@ export async function migrateTenantSchema() {
       CONSTRAINT unique_teacher_class_subject UNIQUE (teacher_id, class_id, subject_id, term_id)
     );`);
 
+  /* ---------------- departments & responsibilities ---------------- */
+  await q(`
+    CREATE TABLE IF NOT EXISTS departments (
+      id VARCHAR(64) PRIMARY KEY,
+      name VARCHAR(128) NOT NULL UNIQUE,
+      head_staff_id VARCHAR(64) REFERENCES teachers(id) ON DELETE SET NULL,
+      description TEXT,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );`);
+  // Departments start from the names already used on subjects and staff records.
+  await q(`INSERT INTO departments (id, name)
+           SELECT 'dept_' || md5(n), n FROM (
+             SELECT DISTINCT department AS n FROM subjects WHERE department IS NOT NULL AND department <> ''
+             UNION SELECT DISTINCT department FROM teachers WHERE department IS NOT NULL AND department <> ''
+           ) x
+           ON CONFLICT (name) DO NOTHING;`);
+  // Responsibilities held by staff (Deputy – Discipline, Director of Studies, Games master…).
+  await q(`
+    CREATE TABLE IF NOT EXISTS staff_positions (
+      id VARCHAR(64) PRIMARY KEY,
+      staff_id VARCHAR(64) NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
+      position VARCHAR(48) NOT NULL,
+      assigned_by VARCHAR(255),
+      assigned_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT unique_staff_position UNIQUE (staff_id, position)
+    );`);
+
   /* ---------------- admissions ---------------- */
   await q(`
     CREATE TABLE IF NOT EXISTS admission_applications (

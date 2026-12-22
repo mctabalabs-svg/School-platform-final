@@ -3,6 +3,8 @@ import { database } from '../database.js';
 import { assertStudentAccess, linkedStudentIds } from '../auth.js';
 import {
   AuthedRequest,
+  Capability,
+  allowOr,
   ROLES,
   Role,
   Schema,
@@ -41,6 +43,9 @@ function crud(options: {
   schema: Schema;
   read: Role[];
   write: Role[];
+  /** Responsibilities that also grant access (e.g. Discipline master → discipline register). */
+  readCaps?: Capability[];
+  writeCaps?: Capability[];
   list: string; // SELECT ... (must alias main table as x)
   order: string;
   entity: string;
@@ -51,7 +56,7 @@ function crud(options: {
 }) {
   operationsRouter.get(
     `/${options.path}`,
-    allow(options.read),
+    allowOr(options.read, [...(options.readCaps || []), ...(options.writeCaps || [])]),
     handle(async (req) => {
       const params: any[] = [];
       const where: string[] = [];
@@ -76,7 +81,7 @@ function crud(options: {
   );
   operationsRouter.post(
     `/${options.path}`,
-    allow(options.write),
+    allowOr(options.write, options.writeCaps || []),
     handle(async (req, res) => {
       const values = validate(req.body, options.schema);
       const record: Record<string, any> = { ...values, id: newId(options.prefix) };
@@ -90,7 +95,7 @@ function crud(options: {
   );
   operationsRouter.patch(
     `/${options.path}/:id`,
-    allow(options.write),
+    allowOr(options.write, options.writeCaps || []),
     handle(async (req) => {
       const values = validate(req.body, options.schema, true);
       const set = updateSet(values);
@@ -106,7 +111,7 @@ function crud(options: {
   );
   operationsRouter.delete(
     `/${options.path}/:id`,
-    allow(options.write),
+    allowOr(options.write, options.writeCaps || []),
     handle(async (req) => {
       const { rows } = await database.query(`DELETE FROM ${options.table} WHERE id = $1 RETURNING id;`, [req.params.id]);
       if (!rows[0]) throw notFound();
@@ -483,7 +488,7 @@ const announcementSchema: Schema = {
 
 operationsRouter.post(
   '/announcements',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['communications']),
   handle(async (req, res) => {
     const values = validate(req.body, announcementSchema);
     const record: Record<string, any> = { ...values, id: newId('ann'), author: req.user.name, audience: values.audience || 'all', priority: values.priority || 'normal' };
@@ -502,7 +507,7 @@ operationsRouter.post(
 
 operationsRouter.patch(
   '/announcements/:id',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['communications']),
   handle(async (req) => {
     const values = validate(req.body, announcementSchema, true);
     const set = updateSet(values);
@@ -518,7 +523,7 @@ operationsRouter.patch(
 
 operationsRouter.delete(
   '/announcements/:id',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['communications']),
   handle(async (req) => {
     await database.query('DELETE FROM announcements WHERE id = $1;', [req.params.id]);
     return { success: true };
@@ -671,6 +676,7 @@ crud({
   entity: 'events',
   read: ROLES.everyone,
   write: ROLES.leadership,
+  writeCaps: ['events'],
   stamp: 'created_by',
   list: 'SELECT x.* FROM events x',
   order: 'x.start_date',
@@ -696,6 +702,7 @@ crud({
   entity: 'discipline',
   read: ROLES.staff,
   write: ROLES.academic,
+  writeCaps: ['discipline'],
   stamp: 'reported_by',
   list: `SELECT x.*, s.first_name || ' ' || s.last_name AS student_name, s.student_id AS admission_no, c.title AS class_name
          FROM discipline_records x JOIN students s ON s.id = x.student_id LEFT JOIN classes c ON c.id = s.class_id`,
@@ -719,6 +726,7 @@ crud({
   entity: 'clinic',
   read: ROLES.welfare,
   write: ROLES.welfare,
+  writeCaps: ['welfare'],
   stamp: 'attended_by',
   list: `SELECT x.*, s.first_name || ' ' || s.last_name AS student_name, s.student_id AS admission_no, c.title AS class_name, s.allergies
          FROM clinic_visits x JOIN students s ON s.id = x.student_id LEFT JOIN classes c ON c.id = s.class_id`,
@@ -762,6 +770,7 @@ crud({
   entity: 'boarding',
   read: ROLES.staff,
   write: ROLES.leadership,
+  writeCaps: ['boarding'],
   list: `SELECT x.*, (SELECT COUNT(*) FROM students s WHERE s.dormitory_id = x.id AND s.status = 'active') AS occupants
          FROM dormitories x`,
   order: 'x.name',

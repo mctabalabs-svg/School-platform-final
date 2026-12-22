@@ -1,7 +1,7 @@
 import { FormEvent, ReactNode, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { BedDouble, BookOpen, Bus, HeartPulse, Pencil, Plus, ShieldAlert, Trash2, Undo2 } from 'lucide-react';
-import { can, useAuth } from '../../lib/auth';
+import { can, useAuth, canDo } from '../../lib/auth';
 import { api } from '../../lib/api';
 import { useApi } from '../../lib/useApi';
 import { formatDate, formatMoney, titleCase } from '../../lib/format';
@@ -260,6 +260,7 @@ const DORM_FIELDS: FieldDef[] = [
 export function Transport() {
   const { user, settings } = useAuth();
   const canEdit = can(user, 'leadership');
+  const canEditDorms = canDo(user, 'leadership', 'boarding');
   const routes = useRegister('/transport-routes');
   const dorms = useRegister('/dormitories');
   const [tab, setTab] = useState<'transport' | 'boarding'>('transport');
@@ -289,14 +290,14 @@ export function Transport() {
           )}
         </Section>
       ) : (
-        <Section title="Dormitories" action={canEdit && <Button size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setEditing({ kind: 'dorm' })}>Add dormitory</Button>}>
+        <Section title="Dormitories" action={canEditDorms && <Button size="sm" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setEditing({ kind: 'dorm' })}>Add dormitory</Button>}>
           {dorms.loading && !dorms.data ? <Loading /> : !dorms.data.items.length ? <EmptyState icon={<BedDouble className="h-5 w-5" />} title="No dormitories yet" /> : (
             <div className="grid gap-4 p-5 sm:grid-cols-2 xl:grid-cols-3">
               {dorms.data.items.map((d: any) => (
                 <div key={d.id} className="rounded-xl border border-line p-4">
                   <div className="flex items-start justify-between">
                     <div><p className="font-semibold">{d.name}</p><p className="text-xs text-muted">{titleCase(d.gender === 'female' ? 'girls' : d.gender === 'male' ? 'boys' : 'mixed')} · {d.patron || 'No patron'}</p></div>
-                    {canEdit && <RowActions onEdit={() => setEditing({ kind: 'dorm', record: d })} onDelete={() => dorms.remove(d.id, d.name)} />}
+                    {canEditDorms && <RowActions onEdit={() => setEditing({ kind: 'dorm', record: d })} onDelete={() => dorms.remove(d.id, d.name)} />}
                   </div>
                   <div className="mt-3 flex justify-between text-xs text-muted"><span>Occupancy</span><span className="font-semibold text-ink">{d.occupants}/{d.capacity}</span></div>
                   <Progress value={(d.occupants / d.capacity) * 100} className="mt-1" tone={d.occupants > d.capacity ? 'rose' : 'brand'} />

@@ -308,6 +308,41 @@ const forgotUnknown = await call('POST', '/public/forgot-password', { body: { id
 check('forgot-password does not reveal whether an account exists', forgotKnown.data?.message === forgotUnknown.data?.message, { forgotKnown: forgotKnown.data, forgotUnknown: forgotUnknown.data });
 check('invalid links are rejected', (await call('GET', '/public/invitations/not-a-real-token-1234567890')).status === 404);
 
+console.log('\nDepartments & responsibilities');
+const depts = await call('GET', '/departments', { token: admin });
+const sciences = depts.data?.departments?.find((d) => d.name === 'Sciences');
+const languages = depts.data?.departments?.find((d) => d.name === 'Languages');
+check('departments list their head, teachers and subjects', sciences?.head_name === 'Eleanor Vance' && sciences.subjects.length > 0, sciences);
+const positions = await call('GET', '/positions', { token: admin });
+const dop = positions.data?.positions?.find((p) => p.id === 'deputy_administration');
+check('leadership positions are listed with holders', dop?.holders?.[0]?.name === 'Joyce Mutiso', dop);
+const vanceProfile = await call('GET', '/auth/profile', { token: teacher });
+check('a teacher with responsibilities gets their capabilities', vanceProfile.data?.user?.capabilities?.includes('academics') && vanceProfile.data.user.departments_led.includes('Sciences'), vanceProfile.data?.user);
+const periods = (await call('GET', '/timetable/periods', { token: teacher })).data?.periods || [];
+const lesson = periods.find((p) => !p.is_break);
+check('Deputy – Academics (a teacher) can edit the timetable', (await call('PUT', '/timetable/entries', { token: teacher, body: { class_id: 'cls-9w', day_of_week: 5, period_id: lesson?.id, subject_id: 'sub-sci' } })).status === 200);
+check('a plain teacher cannot edit the timetable', (await call('PUT', '/timetable/entries', { token: teacherLogin.data?.token, body: { class_id: hillClasses.data.classes[0].id, day_of_week: 1, period_id: lesson?.id, subject_id: null } })).status === 403);
+// Head of Languages (also senior teacher) gets a login.
+const peterInvite = await call('POST', '/staff/tch-04/invite', { token: admin, body: { role: 'teacher' } });
+await call('POST', `/public/invitations/${tokenOf(peterInvite.data?.link)}/accept`, { body: { password: 'Peter-Ouma-2026' } });
+const peter = await login('peter.ouma@greenfield.edu', 'Peter-Ouma-2026');
+check('HOD Languages can open Kiswahili marks in a class they don’t teach', (await call('GET', '/assessments/asm-cls-7e-sub-kis-cat/gradebook', { token: peter })).status === 200);
+check('HOD Languages cannot open Mathematics marks there', (await call('GET', '/assessments/asm-cls-7e-sub-mat-cat/gradebook', { token: peter })).status === 403);
+check('HOD sees their department overview', (await call('GET', `/departments/${languages?.id}/overview`, { token: peter })).data?.performance?.length > 0);
+check('HOD cannot open another department’s overview', (await call('GET', `/departments/${sciences?.id}/overview`, { token: peter })).status === 403);
+// School secretary (staff role) handles admissions through their responsibility.
+const josephInvite = await call('POST', '/staff/stf-11/invite', { token: admin, body: { role: 'staff' } });
+await call('POST', `/public/invitations/${tokenOf(josephInvite.data?.link)}/accept`, { body: { password: 'Joseph-Sec-2026' } });
+const joseph = await login('joseph.kiplagat@greenfield.edu', 'Joseph-Sec-2026');
+check('the school secretary can open admissions', (await call('GET', '/admissions', { token: joseph })).status === 200);
+check('the secretary still cannot see finance', (await call('GET', '/finance/summary', { token: joseph })).status === 403);
+check('only one person can be principal', (await call('PUT', '/positions/principal', { token: admin, body: { staff_ids: ['tch-01', 'tch-02'] } })).status === 400);
+const deputyToken = await login('deputy@greenfield.edu', 'Deputy@2026!');
+check('a deputy cannot appoint responsibilities', (await call('PUT', '/positions/games_master', { token: deputyToken, body: { staff_ids: ['tch-06'] } })).status === 403);
+check('Deputy – Discipline can record discipline', (await call('POST', '/discipline', { token: deputyToken, body: { student_id: 's-3', category: 'Uniform', description: 'Missing tie.' } })).status === 201);
+const appoint = await call('PUT', '/positions/games_master', { token: admin, body: { staff_ids: ['tch-06', 'tch-07'] } });
+check('the administrator appoints responsibilities', appoint.status === 200, appoint.data);
+
 console.log('\nBoard of Management');
 const board = await login('board@greenfield.edu', 'Board@2026!');
 check('board member can see the school profile', (await call('GET', '/school/profile', { token: board })).data?.school?.registration_number?.length > 0);

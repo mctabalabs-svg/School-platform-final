@@ -12,7 +12,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const { user, school, settings, signOut } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
   const location = useLocation();
-  const groups = navFor(user!.role);
+  const groups = navFor(user!.role, user!.capabilities || []);
   const config = usePublicConfig();
 
   useEffect(() => setMobileOpen(false), [location.pathname]);

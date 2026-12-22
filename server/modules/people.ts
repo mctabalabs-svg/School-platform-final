@@ -5,9 +5,11 @@ import { InviteResult, publicBaseUrl, sendInvitation, sendPasswordReset } from '
 import { Delivery, emailHtml, normalizePhone, notify } from '../notify.js';
 import {
   AuthedRequest,
+  POSITIONS,
   ROLES,
   Schema,
   allow,
+  allowOr,
   audit,
   badRequest,
   conflict,
@@ -432,9 +434,14 @@ peopleRouter.post(
 
 peopleRouter.patch(
   '/students/:id',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['boarding']),
   handle(async (req) => {
     const values = validate(req.body, studentSchema, true);
+    // The boarding master may only change boarding arrangements.
+    if (!hasRole(req.user, ROLES.leadership)) {
+      const extra = Object.keys(values).filter((k) => !['boarding_status', 'dormitory_id'].includes(k));
+      if (extra.length) throw forbidden('You can only change a learner’s boarding status and dormitory.');
+    }
     if (values.first_name === null || values.last_name === null) throw badRequest('Student names cannot be empty.');
     if (values.student_id === null) delete values.student_id;
     const set = updateSet(values);
@@ -714,7 +721,16 @@ peopleRouter.get(
        WHERE ta.teacher_id = $1 AND ta.is_active ORDER BY c.title, s.name;`,
       [req.params.id]
     );
-    return { staff: rows[0], assignments: assignments.rows };
+    const positions = await database.query<{ position: string }>('SELECT position FROM staff_positions WHERE staff_id = $1;', [req.params.id]);
+    const led = await database.query<{ id: string; name: string }>('SELECT id, name FROM departments WHERE head_staff_id = $1;', [req.params.id]);
+    const classTeacher = await database.query<{ id: string; title: string }>('SELECT id, title FROM classes WHERE class_teacher_id = $1 AND is_active;', [req.params.id]);
+    return {
+      staff: rows[0],
+      assignments: assignments.rows,
+      positions: positions.rows.map((p) => ({ id: p.position, label: POSITIONS[p.position]?.label || p.position })),
+      departments_led: led.rows,
+      class_teacher_of: classTeacher.rows,
+    };
   })
 );
 
@@ -955,7 +971,7 @@ const applicationSchema: Schema = {
 
 peopleRouter.get(
   '/admissions',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['admissions']),
   handle(async (req) => {
     const status = str(req.query.status);
     const { rows } = await database.query(
@@ -969,7 +985,7 @@ peopleRouter.get(
 
 peopleRouter.post(
   '/admissions',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['admissions']),
   handle(async (req, res) => {
     const values = validate(req.body, applicationSchema);
     const record = { ...values, id: newId('app'), application_no: await nextNumber('application', 'APP'), source: 'office' };
@@ -983,7 +999,7 @@ peopleRouter.post(
 
 peopleRouter.patch(
   '/admissions/:id',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['admissions']),
   handle(async (req) => {
     const values = validate(
       req.body,
@@ -1011,7 +1027,7 @@ peopleRouter.patch(
 /** Converts an accepted application into an enrolled student with a linked guardian. */
 peopleRouter.post(
   '/admissions/:id/enroll',
-  allow(ROLES.leadership),
+  allowOr(ROLES.leadership, ['admissions']),
   handle(async (req) => {
     const classId = str(req.body?.class_id);
     if (!classId) throw badRequest('Choose the class to place this student in.');

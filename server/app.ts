@@ -8,8 +8,9 @@ import { peopleRouter } from './modules/people.js';
 import { academicsRouter } from './modules/academics.js';
 import { financeRouter, mpesaCallback } from './modules/finance.js';
 import { operationsRouter } from './modules/operations.js';
-import { errorMiddleware } from './lib.js';
+import { POSITIONS, errorMiddleware } from './lib.js';
 import { schoolRouter } from './modules/school.js';
+import { departmentsRouter } from './modules/departments.js';
 
 /** The only writes a board member may make: their own profile and password. */
 const BOARD_ALLOWED_WRITES = new Set(['/auth/me', '/auth/change-password']);
@@ -69,12 +70,28 @@ export async function createApp() {
     const user = (req as any).user;
     if (!user || user.role === 'platform_admin') return next();
     database
-      .query<{ role: string; status: string }>('SELECT role, status FROM users WHERE id = $1;', [user.id])
+      .query<any>(
+        `SELECT u.role, u.status, t.id AS staff_id,
+                ARRAY(SELECT sp.position FROM staff_positions sp WHERE sp.staff_id = t.id) AS positions,
+                ARRAY(SELECT d.name FROM departments d WHERE d.head_staff_id = t.id) AS departments_led
+         FROM users u LEFT JOIN teachers t ON t.user_id = u.id AND t.status = 'active'
+         WHERE u.id = $1 LIMIT 1;`,
+        [user.id]
+      )
       .then(({ rows }) => {
-        if (!rows[0] || rows[0].status !== 'active') {
+        const row = rows[0];
+        if (!row || row.status !== 'active') {
           return res.status(401).json({ error: 'Your account is no longer active. Please sign in again or contact your school.' });
         }
-        user.role = rows[0].role;
+        user.role = row.role;
+        user.staff_id = row.staff_id || null;
+        user.positions = row.positions || [];
+        user.departments_led = row.departments_led || [];
+        // Responsibilities add capabilities; board members stay view-only regardless.
+        user.capabilities =
+          row.role === 'board'
+            ? []
+            : [...new Set((user.positions as string[]).flatMap((p) => POSITIONS[p]?.capabilities || []))];
         next();
       })
       .catch(next);
@@ -95,6 +112,7 @@ export async function createApp() {
     next();
   });
   app.use('/api', schoolRouter);
+  app.use('/api', departmentsRouter);
   app.use('/api', peopleRouter);
   app.use('/api', academicsRouter);
   app.use('/api', financeRouter);

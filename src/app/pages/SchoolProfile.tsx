@@ -172,6 +172,12 @@ export default function SchoolProfile() {
                     {p.id === user?.id && <span className="ml-1 text-xs font-normal text-muted">(you)</span>}
                   </p>
                   <p className="truncate text-xs text-muted">{[p.job_title, p.email, p.phone].filter(Boolean).join(' · ')}</p>
+                  {(p.position_labels?.length > 0 || p.departments_led?.length > 0) && (
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {p.position_labels?.map((l: string) => <span key={l} className="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-medium text-violet-700">{l}</span>)}
+                      {p.departments_led?.map((d: string) => <span key={d} className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-medium text-sky-700">Head of {d}</span>)}
+                    </div>
+                  )}
                 </div>
                 <div className="text-right">
                   <Badge tone={p.role === 'admin' || p.role === 'super_admin' ? 'green' : p.role === 'board' ? 'purple' : 'neutral'}>{ROLE_LABELS[p.role as Role] || p.role_name}</Badge>

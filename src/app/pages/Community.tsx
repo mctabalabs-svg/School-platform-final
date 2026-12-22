@@ -1,6 +1,6 @@
 import { FormEvent, useMemo, useState } from 'react';
 import { CalendarDays, ChevronLeft, ChevronRight, Megaphone, MessageSquare, Pin, Plus, Send, Trash2 } from 'lucide-react';
-import { can, useAuth } from '../../lib/auth';
+import { can, useAuth, canDo } from '../../lib/auth';
 import { api } from '../../lib/api';
 import { useApi } from '../../lib/useApi';
 import { formatDate, formatDateTime, timeAgo, titleCase } from '../../lib/format';
@@ -16,7 +16,7 @@ export function Announcements() {
   const { user } = useAuth();
   const toast = useToast();
   const confirm = useConfirm();
-  const canPost = can(user, 'leadership');
+  const canPost = canDo(user, 'leadership', 'communications');
   const { data, loading, reload } = useApi<any>('/announcements');
   const [composing, setComposing] = useState(false);
   return (
@@ -202,7 +202,7 @@ const CATEGORY_STYLE: Record<string, string> = {
 
 export function Calendar() {
   const { user } = useAuth();
-  const canEdit = can(user, 'leadership');
+  const canEdit = canDo(user, 'leadership', 'events');
   const toast = useToast();
   const confirm = useConfirm();
   const { data, loading, reload } = useApi<any>('/events?limit=500');

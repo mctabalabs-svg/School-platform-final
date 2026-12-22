@@ -26,6 +26,7 @@ Open `/login?demo=1` and pick a role, or sign in with:
 | Parent (2 children) | carlos.martinez@gmail.com | Parent@2026! |
 | Student | s.martinez@greenfield.edu | Student@2026! |
 | Board member (view-only) | board@greenfield.edu | Board@2026! |
+| Deputy Principal – Administration & Discipline | deputy@greenfield.edu | Deputy@2026! |
 
 To use the platform-owner console at `/platform`, set `PLATFORM_ADMIN_EMAIL` and `PLATFORM_ADMIN_PASSWORD` (copy `.env.example` to `.env`).
 
@@ -60,6 +61,7 @@ Pushing to `main` deploys automatically. `vercel.json` builds the frontend and r
 | **Learners** | Full profiles (UPI/NEMIS, medical, boarding, transport), guardians with sibling linking, CSV import, promotion and graduation, CSV export. |
 | **School verification** | Registration collects the school’s official record — MoE registration number (or “in progress”), KNEC code, ownership, head teacher, county, physical address and the school’s own phone and email. Self-registered schools start *pending*; the platform owner reviews and verifies them. Online admissions and bulk SMS/email unlock after verification. |
 | **Administration handover** | The account belongs to the school. An administrator can hand administration to another active staff member and choose to stay on, change role or leave; the school’s records are untouched and the change is audited. Role changes take effect immediately. |
+| **Departments & responsibilities** | Departments with a Head of Department, their teachers and subjects, and a department performance overview. Leadership and staff responsibilities — Principal, Deputy Principal (Academics), Deputy Principal (Administration & Discipline), Director of Studies, Exams officer, Senior teacher, Discipline master, Guidance & counselling, Boarding master/matron, Games master, School secretary — each grant the access the job needs (e.g. HODs mark every assessment in their department; the Director of Studies runs the timetable; the secretary handles admissions). Appointed by the administrator or principal. |
 | **Board of Management** | A *Board member* role with view-only access to the whole school: dashboard, School profile, learners, staff, academics, finance and the audit log. All writes are refused on the server. |
 | **Invitations** | The admin signs up, then invites staff with a personal, expiring link (by email, SMS or one-tap WhatsApp). Each person sets their own password and sees only what their role allows. Enrolling a learner invites the parent automatically, and parents can sign in with their phone number. Includes bulk parent invitations, resends, reset links and self-service forgot-password. |
 | **Staff & access** | Staff register (TSC numbers, contracts, salary visible to finance only) and logins with roles: admin, principal, deputy, teacher, bursar, librarian, nurse, staff. Temporary passwords must be changed at first sign-in. |
